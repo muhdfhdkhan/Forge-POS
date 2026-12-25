@@ -1,0 +1,567 @@
+"""Tests for receipt/kitchen templates, ESC/POS output and print job logging."""
+
+from __future__ import annotations
+
+import sys
+from contextlib import closing
+from types import SimpleNamespace
+
+import pytest
+
+from forgepos.core.audit import AuditRepository
+from forgepos.core.database import Database
+from forgepos.core.errors import ForgeError, PermissionDenied
+from forgepos.modules.auth import AuthService
+from forgepos.modules.customers import CustomerService
+from forgepos.modules.orders import CartItemInput, OrderService, PaymentInput
+from forgepos.modules.printing import (
+    PrintService,
+    build_escpos,
+    columns_for,
+    format_kitchen_slip,
+    format_purchase_voucher,
+    format_receipt,
+    list_windows_printers,
+    windows_raw_print,
+)
+from forgepos.modules.products import ProductService
+from forgepos.modules.register import RegisterService
+from forgepos.modules.settings import SettingsService
+
+OPENING_CASH = 500000
+
+
+class FakeWriter:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+        self.error: Exception | None = None
+
+    def __call__(self, printer_name: str, data: bytes, title: str, copies: int) -> None:
+        if self.error is not None:
+            raise self.error
+        self.calls.append(
+            {"printer": printer_name, "data": data, "title": title, "copies": copies}
+        )
+
+
+class Shop:
+    def __init__(self, db: Database, audit: AuditRepository, admin) -> None:
+        self.db = db
+        self.audit = audit
+        self.admin = admin
+        self.settings = SettingsService(db, audit)
+        self.customers = CustomerService(db, audit)
+        self.catalog = ProductService(db, audit)
+        self.register = RegisterService(db, audit, self.settings)
+        self.orders = OrderService(db, audit, self.settings)
+        self.writer = FakeWriter()
+        self.printing = PrintService(db, audit, self.settings, writer=self.writer)
+
+        categories = {category.name: category for category in self.catalog.list_categories()}
+        self.burger = self.catalog.create_product(
+            admin,
+            sku="BRG-001",
+            name="Zinger Burger",
+            price_paisa=50000,
+            category_id=categories["Burgers"].id,
+            stock_quantity=20,
+        )
+        self.cola = self.catalog.create_product(
+            admin,
+            sku="DRK-001",
+            name="Cola 500ml",
+            price_paisa=10000,
+            category_id=categories["Drinks"].id,
+            stock_quantity=20,
+        )
+        self.shift = self.register.open_shift(admin, OPENING_CASH)
+
+    def sale(self, items: list[CartItemInput] | None = None, payment: PaymentInput | None = None):
+        order = self.orders.save_order(
+            self.admin, order_type="takeaway", items=items or [CartItemInput(self.burger.id, 2)]
+        )
+        # Default payment: exact cash for the order total.
+        if payment is None:
+            payment = PaymentInput("cash", order.total_paisa)
+        return self.orders.checkout(self.admin, order.id, [payment])
+
+    def rows(self, sql: str, params: tuple = ()) -> list[dict]:
+        with closing(self.db.connect()) as conn:
+            return [dict(row) for row in conn.execute(sql, params)]
+
+    def kitchen(self) -> dict[str, str]:
+        values = self.settings.get_all()
+        values["kitchen_show_prices"] = "1"
+        return values
+
+
+@pytest.fixture()
+def shop(db: Database, audit: AuditRepository, admin) -> Shop:
+    return Shop(db, audit, admin)
+
+
+def actor_with(shop: Shop, *permissions: str) -> SimpleNamespace:
+    """A restricted test actor that still maps to a real user row (audit/FK safe)."""
+    return SimpleNamespace(
+        id=shop.admin.id,
+        username="limited",
+        role="cashier",
+        permissions=frozenset(permissions),
+    )
+
+
+# ------------------------------------------------------------------- templates
+def test_receipt_80mm_contains_sale_restaurant_and_payment_details(shop: Shop) -> None:
+    shop.settings.update(
+        shop.admin,
+        {
+            "restaurant_name": "Forge Grill",
+            "restaurant_address": "12 Mall Road, Lahore",
+            "restaurant_phone": "0300-1234567",
+            "receipt_footer": "Thank you for dining with us!",
+        },
+    )
+    sale = shop.sale(
+        [CartItemInput(shop.burger.id, 2, notes="extra spicy"), CartItemInput(shop.cola.id, 1)],
+        PaymentInput("cash", 110000, received_paisa=200000),
+    )
+    settings = shop.settings.get_all()
+    text = format_receipt(sale, settings, "Rs.")
+
+    assert columns_for(settings) == 48
+    assert all(len(line) <= 48 for line in text.splitlines())
+    for expected in (
+        "Forge Grill",
+        "12 Mall Road, Lahore",
+        "Tel: 0300-1234567",
+        "Invoice: INV-00001",
+        "Order:   ORD-00001",
+        "Type:    Takeaway",
+        "Customer: Walk-in Customer",
+        "Cashier: Administrator",
+        "2 x Zinger Burger",
+        "@ Rs. 500.00 each",
+        "- extra spicy",
+        "1 x Cola 500ml",
+        "Subtotal",
+        "TOTAL",
+        "Rs. 1,100.00",
+        "Cash received",
+        "Rs. 2,000.00",
+        "Change",
+        "Rs. 900.00",
+        "Thank you for dining with us!",
+    ):
+        assert expected in text, expected
+    # Items and totals are right aligned to the 48-column paper width.
+    assert "Rs. 1,100.00" in text
+    for line in text.splitlines():
+        if "2 x Zinger Burger" in line or line.startswith("TOTAL") or line.startswith("Subtotal"):
+            assert len(line) == 48, line
+
+
+def test_receipt_58mm_uses_32_columns_and_wraps_everything(shop: Shop) -> None:
+    long_name = "The Very Long Restaurant Name That Wraps"
+    shop.settings.update(
+        shop.admin,
+        {
+            "restaurant_name": long_name,
+            "restaurant_address": "Shop 5, Main Boulevard Extension, Gulberg, Lahore",
+            "restaurant_phone": "0300-1234567",
+            "receipt_footer": "Thank you for dining with us! Please come again soon.",
+            "receipt_width": "58",
+        },
+    )
+    category = shop.catalog.list_categories()[0]
+    long_product = shop.catalog.create_product(
+        shop.admin,
+        sku="LNG-001",
+        name="Family Feast Bucket With Extra Spicy Wings",
+        price_paisa=125050,
+        category_id=category.id,
+        stock_quantity=5,
+    )
+    sale = shop.sale([CartItemInput(long_product.id, 1)], PaymentInput("cash", 125050))
+    settings = shop.settings.get_all()
+    text = format_receipt(sale, settings, "Rs.")
+
+    assert columns_for(settings) == 32
+    assert all(len(line) <= 32 for line in text.splitlines()), [
+        line for line in text.splitlines() if len(line) > 32
+    ]
+    assert "The Very Long Restaurant Name" in text
+    assert "Family Feast" in text and "Wings" in text
+    assert "Rs. 1,250.50" in text
+    assert "***" not in text  # not a reprint
+
+
+def test_credit_sale_receipt_shows_due_amount(shop: Shop) -> None:
+    customer = shop.customers.create_customer(shop.admin, name="Ali Raza", phone="0300-1112222")
+    order = shop.orders.save_order(
+        shop.admin,
+        order_type="takeaway",
+        items=[CartItemInput(shop.burger.id, 1)],
+        customer_id=customer.id,
+    )
+    sale = shop.orders.checkout(shop.admin, order.id, [PaymentInput("credit", order.total_paisa)])
+    text = format_receipt(sale, shop.settings.get_all(), "Rs.")
+
+    assert "Customer: Ali Raza" in text
+    assert "Credit (Udhaar)" in text
+    assert "Credit (Udhaar) due" in text
+    assert "Rs. 500.00" in text
+    assert all(len(line) <= 48 for line in text.splitlines())
+
+
+def test_kitchen_slip_hides_prices_unless_the_setting_is_enabled(shop: Shop) -> None:
+    table = shop.orders.list_tables()[0]
+    order = shop.orders.save_order(
+        shop.admin,
+        order_type="dine_in",
+        table_id=table.id,
+        items=[
+            CartItemInput(shop.burger.id, 2, notes="no onions, extra sauce"),
+            CartItemInput(shop.cola.id, 1),
+        ],
+        notes="Serve drinks first",
+    )
+    table_name = table.name
+    sale = shop.orders.checkout(
+        shop.admin,
+        order.id,
+        [PaymentInput("cash", order.total_paisa)],
+    )
+    settings = shop.settings.get_all()
+    assert settings["kitchen_show_prices"] == "0"
+
+    plain = format_kitchen_slip(sale, settings, "Rs.")
+    assert all(len(line) <= 48 for line in plain.splitlines())
+    assert "KITCHEN SLIP" in plain
+    assert f"Type:  Dine-in  Table: {table_name}" in plain
+    assert "2 x Zinger Burger" in plain
+    assert ">> no onions, extra sauce" in plain
+    assert "1 x Cola 500ml" in plain
+    assert "Order notes:" in plain and "Serve drinks first" in plain
+    assert "Rs." not in plain
+    assert "each" not in plain
+
+    priced = format_kitchen_slip(sale, shop.kitchen(), "Rs.")
+    assert all(len(line) <= 48 for line in priced.splitlines())
+    assert "2 x Zinger Burger" in priced
+    assert "Rs. 1,000.00" in priced
+    assert "@ Rs. 500.00 each" in priced
+    assert "Rs. 100.00" in priced
+    assert ">> no onions, extra sauce" in priced
+
+
+def test_kitchen_slip_wraps_on_58mm_paper(shop: Shop) -> None:
+    order = shop.orders.save_order(
+        shop.admin,
+        order_type="delivery",
+        items=[CartItemInput(shop.burger.id, 3, notes="pack separately with ketchup sachets")],
+        customer_name="Sara",
+        customer_phone="0300-9998888",
+        delivery_address="House 12, Street 4, Model Town",
+    )
+    sale = shop.orders.checkout(shop.admin, order.id, [PaymentInput("cash", order.total_paisa)])
+    settings = shop.settings.get_all()
+    settings["receipt_width"] = "58"
+    settings["kitchen_show_prices"] = "1"
+    text = format_kitchen_slip(sale, settings, "Rs.")
+    assert all(len(line) <= 32 for line in text.splitlines()), [
+        line for line in text.splitlines() if len(line) > 32
+    ]
+    assert "Rs. 1,500.00" in text
+    assert "ketchup" in text
+
+
+def test_reprint_banner_is_printed_on_both_documents(shop: Shop) -> None:
+    sale = shop.sale()
+    settings = shop.settings.get_all()
+    assert "*** REPRINT ***" not in format_receipt(sale, settings, "Rs.")
+    assert "*** REPRINT ***" not in format_kitchen_slip(sale, settings, "Rs.")
+    assert "*** REPRINT ***" in format_receipt(sale, settings, "Rs.", is_reprint=True)
+    assert "*** REPRINT ***" in format_kitchen_slip(sale, settings, "Rs.", is_reprint=True)
+
+
+def test_purchase_voucher_template_shows_items_totals_and_void_warning(shop: Shop) -> None:
+    purchase = SimpleNamespace(
+        purchase_no="PUR-00007",
+        supplier_name="Metro Foods",
+        invoice_ref="MF-2211",
+        posted_at="2026-12-25 10:15:00",
+        created_at="2026-12-25 10:15:00",
+        paid_from="cash",
+        status="posted",
+        void_reason="",
+        notes="Weekly restock",
+        total_paisa=250000,
+        paid_paisa=150000,
+        items=[
+            SimpleNamespace(
+                description="Chicken Patty",
+                quantity=10,
+                unit="pcs",
+                unit_cost_paisa=20000,
+                line_total_paisa=200000,
+            ),
+            SimpleNamespace(
+                description="Burger Buns",
+                quantity=5,
+                unit="pack",
+                unit_cost_paisa=10000,
+                line_total_paisa=50000,
+            ),
+        ],
+    )
+    settings = shop.settings.get_all()
+    text = format_purchase_voucher(purchase, settings, "Rs.")
+    assert all(len(line) <= 48 for line in text.splitlines())
+    for expected in (
+        "PURCHASE VOUCHER",
+        "Purchase: PUR-00007",
+        "Supplier: Metro Foods",
+        "Invoice Ref: MF-2211",
+        "Paid Via: Cash",
+        "Status:  Posted",
+        "10 pcs x Chicken Patty",
+        "@ Rs. 200.00 each",
+        "5 pack x Burger Buns",
+        "Total",
+        "Rs. 2,500.00",
+        "Paid",
+        "Rs. 1,500.00",
+        "Balance Payable",
+        "Rs. 1,000.00",
+        "Weekly restock",
+    ):
+        assert expected in text, expected
+    assert "Void reason" not in text
+
+    purchase.status = "void"
+    purchase.void_reason = "Wrong supplier invoice"
+    voided = format_purchase_voucher(purchase, settings, "Rs.", is_reprint=True)
+    assert "Status:  VOID" in voided
+    assert "Void reason: Wrong supplier invoice" in voided
+    assert "*** REPRINT ***" in voided
+
+
+# ----------------------------------------------------------------- ESC/POS bytes
+def test_build_escpos_initialises_encodes_and_optionally_cuts() -> None:
+    data = build_escpos("Hello ₨\nTotal: Rs. 10.00", cut=True)
+    assert data.startswith(b"\x1b\x40")
+    assert data.endswith(b"\x1d\x56\x42\x00")
+    assert b"Hello ?" in data  # characters outside CP437 are replaced, never crash
+    assert b"Total: Rs. 10.00" in data
+    assert build_escpos("No cut", cut=False).endswith(b"\n\n\n\n")
+
+
+# ------------------------------------------------------------- service printing
+def test_print_order_sends_each_document_to_its_printer_and_logs_jobs(shop: Shop) -> None:
+    shop.settings.update(
+        shop.admin,
+        {
+            "receipt_printer": "Front Counter 80mm",
+            "kitchen_printer": "Kitchen 80mm",
+            "print_mode": "both",
+        },
+    )
+    sale = shop.sale()
+
+    outcome = shop.printing.print_order(shop.admin, sale.id)
+
+    assert [job.job_type for job in outcome.jobs] == ["customer", "kitchen"]
+    assert [job.status for job in outcome.jobs] == ["printed", "printed"]
+    assert [job.printer_name for job in outcome.jobs] == ["Front Counter 80mm", "Kitchen 80mm"]
+    assert not outcome.has_failures and len(outcome.printed) == 2 and outcome.previews == ()
+
+    assert len(shop.writer.calls) == 2
+    first, second = shop.writer.calls
+    assert first["printer"] == "Front Counter 80mm"
+    assert first["title"] == "Receipt INV-00001"
+    assert first["copies"] == 1
+    assert isinstance(first["data"], bytes) and first["data"].startswith(b"\x1b\x40")
+    assert b"INV-00001" in first["data"] and b"TOTAL" in first["data"]
+    assert second["printer"] == "Kitchen 80mm"
+    assert second["title"] == "Kitchen ORD-00001"
+    assert b"KITCHEN SLIP" in second["data"]
+    assert b"Zinger Burger" in second["data"]
+
+    rows = shop.rows("SELECT * FROM print_jobs ORDER BY id")
+    assert len(rows) == 2
+    assert [row["job_type"] for row in rows] == ["customer", "kitchen"]
+    assert [row["printer_name"] for row in rows] == ["Front Counter 80mm", "Kitchen 80mm"]
+    assert [row["status"] for row in rows] == ["printed", "printed"]
+    assert all(row["order_id"] == sale.id for row in rows)
+    assert all(row["reference_type"] == "order" and row["reference_id"] == sale.id for row in rows)
+    assert all(row["is_reprint"] == 0 and row["created_by"] == shop.admin.id for row in rows)
+    assert all(row["error"] == "" for row in rows)
+    # The job text is returned for preview but never stored in the database.
+    assert "INV-00001" in outcome.jobs[0].text
+    assert all("INV-00001" not in str(value) for value in rows[0].values())
+
+
+def test_print_mode_setting_is_the_default_and_mode_argument_overrides_it(shop: Shop) -> None:
+    shop.settings.update(
+        shop.admin,
+        {"receipt_printer": "Front", "kitchen_printer": "Kitchen", "print_mode": "kitchen"},
+    )
+    sale = shop.sale()
+
+    default_jobs = shop.printing.print_order(shop.admin, sale.id)
+    assert [job.job_type for job in default_jobs.jobs] == ["kitchen"]
+
+    override = shop.printing.print_order(shop.admin, sale.id, mode="customer")
+    assert [job.job_type for job in override.jobs] == ["customer"]
+
+    with pytest.raises(ForgeError, match="customer, kitchen or both"):
+        shop.printing.print_order(shop.admin, sale.id, mode="email")
+
+
+def test_blank_printer_creates_preview_jobs_without_calling_the_printer(shop: Shop) -> None:
+    sale = shop.sale()
+
+    outcome = shop.printing.print_order(shop.admin, sale.id, mode="both")
+
+    assert [job.status for job in outcome.jobs] == ["preview", "preview"]
+    assert all(job.printer_name == "" for job in outcome.jobs)
+    assert shop.writer.calls == []
+    assert "INV-00001" in outcome.jobs[0].text
+    assert "KITCHEN SLIP" in outcome.jobs[1].text
+    assert "INV-00001" in outcome.combined_text() and "KITCHEN SLIP" in outcome.combined_text()
+    rows = shop.rows("SELECT * FROM print_jobs ORDER BY id")
+    assert [row["status"] for row in rows] == ["preview", "preview"]
+    assert [row["error"] for row in rows] == ["", ""]
+
+
+def test_one_blank_printer_prints_the_other_and_previews_the_blank_one(shop: Shop) -> None:
+    shop.settings.update(shop.admin, {"receipt_printer": "Front Counter"})
+    sale = shop.sale()
+
+    outcome = shop.printing.print_order(shop.admin, sale.id, mode="both")
+
+    assert outcome.jobs[0].status == "printed"  # customer receipt went to Front Counter
+    assert outcome.jobs[1].status == "preview"  # kitchen printer not configured yet
+    assert len(shop.writer.calls) == 1
+
+
+def test_printer_failure_is_logged_and_never_raises_or_changes_the_sale(shop: Shop) -> None:
+    shop.settings.update(
+        shop.admin,
+        {"receipt_printer": "Broken Printer", "kitchen_printer": "Kitchen 80mm", "print_mode": "both"},
+    )
+    sale = shop.sale()
+    stock_before = shop.catalog.get_product(shop.burger.id).stock_quantity
+    shop.writer.error = ForgeError("Printer 'Broken Printer' is not available (Windows error 1801).")
+
+    outcome = shop.printing.print_order(shop.admin, sale.id)
+
+    assert outcome.has_failures
+    assert [job.status for job in outcome.jobs] == ["failed", "failed"]
+    assert "not available" in outcome.jobs[0].error
+    assert outcome.jobs[0].text  # preview text is still available to show or retry
+    rows = shop.rows("SELECT * FROM print_jobs ORDER BY id")
+    assert [row["status"] for row in rows] == ["failed", "failed"]
+    assert all("not available" in row["error"] for row in rows)
+    assert shop.orders.get_order(sale.id).status == "completed"
+    assert shop.catalog.get_product(shop.burger.id).stock_quantity == stock_before
+    assert shop.rows("SELECT action FROM audit_logs ORDER BY id")[-1]["action"] == "print.failed"
+
+    # Unexpected writer exceptions are also contained (for example a driver crash).
+    shop.writer.error = RuntimeError("spooler crashed")
+    again = shop.printing.print_order(shop.admin, sale.id, mode="customer")
+    assert again.jobs[0].status == "failed"
+    assert "spooler crashed" in again.jobs[0].error
+
+
+def test_reprint_requires_sales_view_and_records_reprint_flag(shop: Shop) -> None:
+    shop.settings.update(shop.admin, {"receipt_printer": "Front", "kitchen_printer": "Kitchen"})
+    sale = shop.sale()
+
+    with pytest.raises(PermissionDenied):
+        shop.printing.print_order(actor_with(shop, "pos.use"), sale.id, is_reprint=True)
+    with pytest.raises(PermissionDenied):
+        shop.printing.print_order(actor_with(shop), sale.id)
+    with pytest.raises(PermissionDenied):
+        shop.printing.print_order(actor_with(shop, "sales.view"), sale.id)  # fresh needs pos.use
+
+    first = shop.printing.print_order(actor_with(shop, "pos.use"), sale.id, mode="customer")
+    assert first.jobs[0].is_reprint is False
+    reprint = shop.printing.print_order(actor_with(shop, "sales.view"), sale.id, mode="both", is_reprint=True)
+    assert all(job.is_reprint for job in reprint.jobs)
+    assert all("Reprint" in job.title for job in reprint.jobs)
+    assert all("*** REPRINT ***" in job.text for job in reprint.jobs)
+
+    history = shop.printing.list_jobs(order_id=sale.id)
+    assert [job.is_reprint for job in history] == [True, True, False]
+    assert [job.status for job in history] == ["printed", "printed", "printed"]
+    rows = shop.rows("SELECT is_reprint FROM print_jobs ORDER BY id")
+    assert [row["is_reprint"] for row in rows] == [0, 1, 1]
+
+
+def test_only_completed_sales_can_be_printed(shop: Shop) -> None:
+    open_order = shop.orders.save_order(
+        shop.admin, order_type="takeaway", items=[CartItemInput(shop.burger.id, 1)]
+    )
+    with pytest.raises(ForgeError, match="Only completed sales can be printed"):
+        shop.printing.print_order(shop.admin, open_order.id)
+    with pytest.raises(ForgeError, match="Order not found"):
+        shop.printing.print_order(shop.admin, 99999)
+    assert shop.rows("SELECT * FROM print_jobs") == []
+
+
+def test_print_test_page_requires_settings_permission_and_printer_name(shop: Shop) -> None:
+    with pytest.raises(PermissionDenied):
+        shop.printing.print_test_page(actor_with(shop, "pos.use"), "Front")
+    with pytest.raises(ForgeError, match="printer name"):
+        shop.printing.print_test_page(shop.admin, "  ")
+    assert shop.writer.calls == []
+
+    job = shop.printing.print_test_page(shop.admin, "POS-80")
+    assert job.status == "printed"
+    assert job.job_type == "report" and job.reference_type == "test"
+    assert len(shop.writer.calls) == 1
+    call = shop.writer.calls[0]
+    assert call["printer"] == "POS-80" and call["title"] == "Printer Test Page"
+    text = job.text
+    assert "Printer Test Page" in text and "POS-80" in text
+    assert all(len(line) <= 32 for line in text.splitlines())
+
+
+def test_print_report_permission_preview_and_printer_output(shop: Shop) -> None:
+    with pytest.raises(PermissionDenied):
+        shop.printing.print_report(actor_with(shop, "pos.use"), "Daily Sales", "text")
+    with pytest.raises(PermissionDenied):
+        shop.printing.print_report(actor_with(shop, "pos.use", "sales.view"), "Daily Sales", "text")
+
+    report_actor = actor_with(shop, "reports.view")
+    preview = shop.printing.print_report(report_actor, "Daily Sales  Report", "Sales: Rs. 1,000.00\n")
+    assert preview.status == "preview"
+    assert preview.job_type == "report"
+    assert preview.title == "Daily Sales Report"  # whitespace collapsed
+    assert preview.text == "Sales: Rs. 1,000.00\n"
+    assert shop.writer.calls == []
+
+    shop.settings.update(shop.admin, {"receipt_printer": "Front"})
+    printed = shop.printing.print_report(report_actor, "Daily Sales", "Sales: Rs. 1,000.00\n")
+    assert printed.status == "printed"
+    assert len(shop.writer.calls) == 1
+    assert b"Sales: Rs. 1,000.00" in shop.writer.calls[0]["data"]
+    assert shop.printing.list_jobs()[0].job_type == "report"
+
+
+# ------------------------------------------------------------- Windows spooler
+def test_list_windows_printers_returns_a_list() -> None:
+    printers = list_windows_printers()
+    assert isinstance(printers, list)
+    assert all(isinstance(name, str) and name for name in printers)
+    if sys.platform != "win32":
+        assert printers == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows spooler only")
+def test_windows_raw_print_reports_missing_printer_clearly() -> None:
+    with pytest.raises(ForgeError, match="not available"):
+        windows_raw_print("ForgePOS No Such Printer 12345", b"hello")
+    with pytest.raises(ForgeError, match="No printer name"):
+        windows_raw_print("  ", b"hello")
