@@ -14,6 +14,7 @@ COLORS: dict[str, str] = {
     "bg": "#E9EDF2",
     "workspace": "#FFFFFF",
     "soft": "#F6F8FA",
+    "header_hover": "#F1F5F8",
     "sidebar": "#263746",
     "sidebar_hover": "#31506A",
     "sidebar_text": "#D7E0E8",
@@ -30,12 +31,15 @@ COLORS: dict[str, str] = {
     "text": "#202830",
     "muted": "#5D6872",
     "error": "#B43B35",
+    "error_bg": "#FBEAE9",
     "success": "#176B45",
     "success_bg": "#E4F2EA",
     "available_bg": "#DDEFE3",
     "occupied_bg": "#F8E4D7",
     "occupied_text": "#8A4B1F",
     "white": "#FFFFFF",
+    "stripe": "#F7F9FB",
+    "disabled_bg": "#EEF1F4",
 }
 
 FONT_FAMILY = "Segoe UI"
@@ -66,6 +70,8 @@ def apply_theme(root: tk.Misc) -> ttk.Style:
     style.configure("App.TFrame", background=COLORS["bg"])
     style.configure("White.TFrame", background=COLORS["workspace"])
     style.configure("Form.TFrame", background=COLORS["workspace"])
+    style.configure("Header.TFrame", background=COLORS["workspace"])
+    style.configure("Nav.TFrame", background=COLORS["sidebar"])
     style.configure(
         "Card.TFrame",
         background=COLORS["workspace"],
@@ -90,18 +96,28 @@ def apply_theme(root: tk.Misc) -> ttk.Style:
     # ---- labels -----------------------------------------------------------
     style.configure("PageTitle.TLabel", background=COLORS["bg"], foreground=COLORS["text"], font=ui_font(19, "bold"))
     style.configure("PageSub.TLabel", background=COLORS["bg"], foreground=COLORS["muted"], font=ui_font(10))
-    style.configure("CardTitle.TLabel", background=COLORS["workspace"], foreground=COLORS["text"], font=ui_font(13, "bold"))
+    style.configure("CardTitle.TLabel", background=COLORS["workspace"], foreground=COLORS["text"], font=ui_font(12, "bold"))
     style.configure("CardText.TLabel", background=COLORS["workspace"], foreground=COLORS["muted"], font=ui_font(10))
     style.configure("CardStrong.TLabel", background=COLORS["workspace"], foreground=COLORS["text"], font=ui_font(10, "bold"))
     style.configure("TileTitle.TLabel", background=COLORS["soft"], foreground=COLORS["text"], font=ui_font(10, "bold"))
     style.configure("TileText.TLabel", background=COLORS["soft"], foreground=COLORS["muted"], font=ui_font(9))
+    style.configure("Stat.TLabel", background=COLORS["workspace"], foreground=COLORS["text"], font=ui_font(17, "bold"))
+    style.configure("StatMuted.TLabel", background=COLORS["workspace"], foreground=COLORS["muted"], font=ui_font(9))
+    style.configure("StatSmall.TLabel", background=COLORS["workspace"], foreground=COLORS["muted"], font=ui_font(9))
+    style.configure("SoftStat.TLabel", background=COLORS["soft"], foreground=COLORS["text"], font=ui_font(13, "bold"))
+    style.configure("SoftMuted.TLabel", background=COLORS["soft"], foreground=COLORS["muted"], font=ui_font(9))
+    style.configure("SoftTitle.TLabel", background=COLORS["soft"], foreground=COLORS["text"], font=ui_font(10, "bold"))
 
-    # ---- login form -------------------------------------------------------
+    # ---- login / dialog forms ----------------------------------------------
     style.configure("FormTitle.TLabel", background=COLORS["workspace"], foreground=COLORS["text"], font=ui_font(20, "bold"))
     style.configure("FormSub.TLabel", background=COLORS["workspace"], foreground=COLORS["muted"], font=ui_font(10))
+    style.configure("DialogTitle.TLabel", background=COLORS["workspace"], foreground=COLORS["text"], font=ui_font(14, "bold"))
     style.configure("Field.TLabel", background=COLORS["workspace"], foreground=COLORS["text"], font=ui_font(10, "bold"))
+    style.configure("FieldInline.TLabel", background=COLORS["workspace"], foreground=COLORS["text"], font=ui_font(10))
     style.configure("Hint.TLabel", background=COLORS["workspace"], foreground=COLORS["muted"], font=ui_font(9))
     style.configure("Error.TLabel", background=COLORS["workspace"], foreground=COLORS["error"], font=ui_font(10))
+    style.configure("SmallError.TLabel", background=COLORS["workspace"], foreground=COLORS["error"], font=ui_font(9))
+    style.configure("SmallOk.TLabel", background=COLORS["workspace"], foreground=COLORS["success"], font=ui_font(9, "bold"))
     style.configure("WhiteMuted.TLabel", background=COLORS["workspace"], foreground=COLORS["muted"], font=ui_font(9))
     style.configure("NoticeText.TLabel", background=COLORS["success_bg"], foreground=COLORS["success"], font=ui_font(9))
 
@@ -118,11 +134,36 @@ def apply_theme(root: tk.Misc) -> ttk.Style:
         borderwidth=1,
         font=ui_font(11),
     )
+    style.configure(
+        "Form.TEntry",
+        fieldbackground=COLORS["white"],
+        foreground=COLORS["text"],
+        bordercolor=COLORS["border"],
+        lightcolor=COLORS["border"],
+        darkcolor=COLORS["border"],
+        insertcolor=COLORS["text"],
+        padding=(7, 5),
+        relief="solid",
+        borderwidth=1,
+        font=ui_font(10),
+    )
+    style.configure("Form.TCombobox", padding=(6, 4), arrowsize=14)
+    for entry_style in ("Login.TEntry", "Form.TEntry"):
+        style.map(
+            entry_style,
+            bordercolor=[("focus", COLORS["secondary"])],
+            lightcolor=[("focus", COLORS["secondary"])],
+            darkcolor=[("focus", COLORS["secondary"])],
+            fieldbackground=[("disabled", COLORS["soft"])],
+            foreground=[("disabled", COLORS["muted"])],
+        )
     style.map(
-        "Login.TEntry",
+        "Form.TCombobox",
+        fieldbackground=[("readonly", COLORS["white"]), ("disabled", COLORS["soft"])],
+        foreground=[("readonly", COLORS["text"]), ("disabled", COLORS["muted"])],
+        selectbackground=[("readonly", COLORS["white"])],
+        selectforeground=[("readonly", COLORS["text"])],
         bordercolor=[("focus", COLORS["secondary"])],
-        lightcolor=[("focus", COLORS["secondary"])],
-        darkcolor=[("focus", COLORS["secondary"])],
     )
     style.configure(
         "Login.TCheckbutton",
@@ -131,11 +172,19 @@ def apply_theme(root: tk.Misc) -> ttk.Style:
         font=ui_font(9),
         focuscolor=COLORS["workspace"],
     )
-    style.map(
-        "Login.TCheckbutton",
-        background=[("active", COLORS["workspace"])],
-        foreground=[("active", COLORS["text"])],
+    style.configure(
+        "Form.TCheckbutton",
+        background=COLORS["workspace"],
+        foreground=COLORS["text"],
+        font=ui_font(10),
+        focuscolor=COLORS["workspace"],
     )
+    for check_style in ("Login.TCheckbutton", "Form.TCheckbutton"):
+        style.map(
+            check_style,
+            background=[("active", COLORS["workspace"])],
+            foreground=[("active", COLORS["text"])],
+        )
 
     # ---- buttons ----------------------------------------------------------
     style.configure(
@@ -158,11 +207,30 @@ def apply_theme(root: tk.Misc) -> ttk.Style:
         foreground=[("disabled", "#EAF2ED")],
     )
     style.configure(
+        "SmallPrimary.TButton",
+        background=COLORS["primary"],
+        foreground=COLORS["white"],
+        font=ui_font(9, "bold"),
+        padding=(12, 6),
+        borderwidth=0,
+        relief="flat",
+        focuscolor=COLORS["primary"],
+    )
+    style.map(
+        "SmallPrimary.TButton",
+        background=[
+            ("disabled", COLORS["primary_disabled"]),
+            ("pressed", COLORS["primary_hover"]),
+            ("active", COLORS["primary_hover"]),
+        ],
+        foreground=[("disabled", "#EAF2ED")],
+    )
+    style.configure(
         "HeaderButton.TButton",
         background=COLORS["secondary"],
         foreground=COLORS["white"],
         font=ui_font(9, "bold"),
-        padding=(14, 7),
+        padding=(14, 6),
         borderwidth=0,
         relief="flat",
         focuscolor=COLORS["secondary"],
@@ -171,24 +239,89 @@ def apply_theme(root: tk.Misc) -> ttk.Style:
         "HeaderButton.TButton",
         background=[("pressed", COLORS["secondary_hover"]), ("active", COLORS["secondary_hover"])],
     )
+    for name, font_size, pad in (("Ghost.TButton", 10, (14, 8)), ("SmallGhost.TButton", 9, (10, 5))):
+        style.configure(
+            name,
+            background=COLORS["workspace"],
+            foreground=COLORS["secondary"],
+            font=ui_font(font_size, "bold"),
+            padding=pad,
+            borderwidth=1,
+            bordercolor=COLORS["border"],
+            lightcolor=COLORS["border"],
+            darkcolor=COLORS["border"],
+            relief="solid",
+            focuscolor=COLORS["workspace"],
+        )
+        style.map(
+            name,
+            background=[("disabled", COLORS["soft"]), ("active", COLORS["header_hover"]), ("pressed", "#E6EDF2")],
+            foreground=[("disabled", COLORS["muted"])],
+            bordercolor=[("active", COLORS["secondary"])],
+        )
+    for name, font_size, pad in (("Danger.TButton", 10, (14, 8)), ("SmallDanger.TButton", 9, (10, 5))):
+        style.configure(
+            name,
+            background=COLORS["workspace"],
+            foreground=COLORS["error"],
+            font=ui_font(font_size, "bold"),
+            padding=pad,
+            borderwidth=1,
+            bordercolor=COLORS["border"],
+            lightcolor=COLORS["border"],
+            darkcolor=COLORS["border"],
+            relief="solid",
+            focuscolor=COLORS["workspace"],
+        )
+        style.map(
+            name,
+            background=[("disabled", COLORS["soft"]), ("active", COLORS["error_bg"]), ("pressed", "#F3DAD7")],
+            foreground=[("disabled", COLORS["muted"])],
+            bordercolor=[("active", COLORS["error"])],
+        )
+
+    # ---- tables -----------------------------------------------------------
     style.configure(
-        "Ghost.TButton",
+        "Treeview",
         background=COLORS["workspace"],
-        foreground=COLORS["secondary"],
-        font=ui_font(10, "bold"),
-        padding=(14, 8),
-        borderwidth=1,
+        fieldbackground=COLORS["workspace"],
+        foreground=COLORS["text"],
+        rowheight=24,
+        font=ui_font(10),
         bordercolor=COLORS["border"],
         lightcolor=COLORS["border"],
         darkcolor=COLORS["border"],
+        borderwidth=1,
         relief="solid",
-        focuscolor=COLORS["workspace"],
     )
     style.map(
-        "Ghost.TButton",
-        background=[("active", "#F1F5F8"), ("pressed", "#E6EDF2")],
-        bordercolor=[("active", COLORS["secondary"])],
+        "Treeview",
+        background=[("selected", COLORS["sidebar_selected"])],
+        foreground=[("selected", COLORS["sidebar_selected_text"])],
     )
-
+    style.configure(
+        "Treeview.Heading",
+        background="#EDF1F5",
+        foreground=COLORS["text"],
+        font=ui_font(9, "bold"),
+        padding=(6, 5),
+        relief="flat",
+        bordercolor=COLORS["border"],
+        lightcolor=COLORS["border"],
+        darkcolor=COLORS["border"],
+    )
+    style.map(
+        "Treeview.Heading",
+        background=[("active", "#E2E9F0")],
+    )
+    style.configure(
+        "Vertical.TScrollbar",
+        background="#D5DDE4",
+        troughcolor=COLORS["soft"],
+        bordercolor=COLORS["soft"],
+        arrowcolor=COLORS["muted"],
+        lightcolor="#D5DDE4",
+        darkcolor="#D5DDE4",
+    )
     style.configure("TCombobox", fieldbackground=COLORS["white"], background=COLORS["white"], foreground=COLORS["text"])
     return style
