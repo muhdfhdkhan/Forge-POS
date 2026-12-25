@@ -3,16 +3,38 @@
 from __future__ import annotations
 
 import tkinter as tk
+from dataclasses import dataclass
 
 from forgepos import APP_NAME
 from forgepos.core.audit import AuditRepository
 from forgepos.core.database import Database
 from forgepos.modules.auth import AuthService, User
+from forgepos.modules.customers import CustomerService
+from forgepos.modules.orders import OrderService
+from forgepos.modules.products import ProductService
+from forgepos.modules.register import RegisterService
+from forgepos.modules.settings import SettingsService
+from forgepos.modules.users import UserService
 from forgepos.ui.login_view import LoginView
 from forgepos.ui.main_view import MainView
 from forgepos.ui.theme import COLORS, apply_theme
 
 LOGIN_SIZE = (1000, 660)
+
+
+@dataclass
+class AppServices:
+    """Every service the workspace shell hands to its pages."""
+
+    db: Database
+    audit: AuditRepository
+    auth: AuthService
+    settings: SettingsService
+    customers: CustomerService
+    catalog: ProductService
+    register: RegisterService
+    orders: OrderService
+    users: UserService
 
 
 def center_window(window: tk.Misc, width: int, height: int, vertical_divisor: int = 3) -> None:
@@ -33,6 +55,18 @@ class ForgePOSApp:
         self.db.initialize()
         self.audit = AuditRepository(self.db)
         self.auth = AuthService(self.db, self.audit)
+        settings = SettingsService(self.db, self.audit)
+        self.services = AppServices(
+            db=self.db,
+            audit=self.audit,
+            auth=self.auth,
+            settings=settings,
+            customers=CustomerService(self.db, self.audit),
+            catalog=ProductService(self.db, self.audit),
+            register=RegisterService(self.db, self.audit, settings),
+            orders=OrderService(self.db, self.audit, settings),
+            users=UserService(self.db, self.auth, self.audit),
+        )
 
         self.root = tk.Tk()
         self.root.configure(bg=COLORS["bg"])
@@ -80,7 +114,7 @@ class ForgePOSApp:
             pass
         self.root.title(f"{APP_NAME} — Restaurant Management")
 
-        self._view = MainView(self.root, user=user, auth=self.auth, on_logout=self._handle_logout)
+        self._view = MainView(self.root, user=user, services=self.services, on_logout=self._handle_logout)
         self._view.pack(fill="both", expand=True)
 
     def _handle_logout(self) -> None:
