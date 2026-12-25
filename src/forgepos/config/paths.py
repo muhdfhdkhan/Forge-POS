@@ -50,3 +50,51 @@ def migrations_dir() -> Path:
 def assets_dir() -> Path:
     """Return the folder containing icons, images and logos."""
     return project_root() / "assets"
+
+
+# ---------------------------------------------------------------------------
+# Installation directory, activation records and backup folder
+# ---------------------------------------------------------------------------
+def install_dir() -> Path:
+    """Folder that holds the installed program (carried when the app is copied).
+
+    For a frozen PyInstaller build this is the folder containing the ``.exe``.
+    In development it is the repository root, and ``FORGEPOS_INSTALL_DIR`` can
+    point it at a scratch folder so tests and demos do not touch the repo.
+    """
+    override = os.environ.get("FORGEPOS_INSTALL_DIR")
+    if override:
+        base = Path(override).expanduser()
+    elif getattr(sys, "frozen", False):
+        base = Path(sys.executable).resolve().parent
+    else:
+        base = project_root()
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def install_marker_path() -> Path:
+    """Hidden marker written into the install folder on first launch."""
+    return install_dir() / ".forgepos-install"
+
+
+def activation_config_path() -> Path:
+    """Signed owner e-mail / Gmail delivery config carried with the install."""
+    return install_dir() / "activation_config.json"
+
+
+def activation_record_path() -> Path:
+    """Hidden record in the per-user data folder binding this PC to the install."""
+    return data_dir() / ".forgepos.lic"
+
+
+def otp_record_path() -> Path:
+    """Pending one-time-code record for an activation in progress."""
+    return data_dir() / ".forgepos-otp.json"
+
+
+def backups_dir() -> Path:
+    """Default local backup folder used when no backup location is configured."""
+    folder = data_dir() / "backups"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder

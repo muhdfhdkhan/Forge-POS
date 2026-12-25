@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -111,3 +112,98 @@ def test_failed_update_does_not_write_audit_event(
         settings.update(admin, {"restaurant_name": "Valid Name", "receipt_width": "99"})
     assert settings.get("restaurant_name") == "ForgePOS Restaurant"
     assert audit_actions() == ["admin.created"]
+
+
+def test_printing_backup_and_activation_defaults(settings: SettingsService) -> None:
+    values = settings.get_all()
+    assert values["print_mode"] == "both"
+    assert values["receipt_printer"] == ""
+    assert values["kitchen_printer"] == ""
+    assert values["kitchen_show_prices"] == "0"
+    assert values["backup_enabled"] == "0"
+    assert values["backup_times"] == ""
+    assert values["backup_retention"] == "30"
+    assert values["license_email"] == ""
+    assert values["smtp_host"] == "smtp.gmail.com"
+    assert values["smtp_port"] == "587"
+    assert values["smtp_password"] == ""
+
+
+def test_printing_settings_validate_and_normalise(settings: SettingsService, admin) -> None:
+    updated = settings.update(
+        admin,
+        {
+            "print_mode": "BOTH",
+            "receipt_printer": " EPSON TM-T20 ",
+            "kitchen_printer": "Kitchen Thermal",
+            "kitchen_show_prices": "yes",
+        },
+    )
+    assert updated["print_mode"] == "both"
+    assert updated["receipt_printer"] == "EPSON TM-T20"
+    assert updated["kitchen_printer"] == "Kitchen Thermal"
+    assert updated["kitchen_show_prices"] == "1"
+    assert settings.update(admin, {"kitchen_show_prices": "off"})["kitchen_show_prices"] == "0"
+    with pytest.raises(ForgeError, match="customer, kitchen or both"):
+        settings.update(admin, {"print_mode": "email"})
+
+
+def test_backup_schedule_settings_validate(settings: SettingsService, admin) -> None:
+    with pytest.raises(ForgeError, match="Add at least one backup time"):
+        settings.update(admin, {"backup_enabled": "1"})
+    with pytest.raises(ForgeError, match="HH:MM"):
+        settings.update(admin, {"backup_times": "25:00"})
+    with pytest.raises(ForgeError, match="HH:MM"):
+        settings.update(admin, {"backup_times": "9am"})
+
+    updated = settings.update(
+        admin,
+        {"backup_enabled": "on", "backup_times": "22:30, 14:00 22:30", "backup_retention": "14"},
+    )
+    assert updated["backup_enabled"] == "1"
+    assert updated["backup_times"] == "14:00, 22:30"
+    assert updated["backup_retention"] == "14"
+
+    for bad in ("0", "366", "ten"):
+        with pytest.raises(ForgeError, match="between 1 and 365"):
+            settings.update(admin, {"backup_retention": bad})
+
+
+def test_activation_email_settings_store_password_obfuscated(
+    settings: SettingsService, admin, db: Database
+) -> None:
+    with pytest.raises(ForgeError, match="valid email"):
+        settings.update(admin, {"license_email": "not-an-email"})
+    with pytest.raises(ForgeError, match="SMTP port"):
+        settings.update(admin, {"smtp_port": "70000"})
+    with pytest.raises(ForgeError, match="SMTP server"):
+        settings.update(admin, {"smtp_host": "  "})
+    with pytest.raises(ForgeError, match="Gmail address"):
+        settings.update(admin, {"smtp_username": "owner"})
+
+    updated = settings.update(
+        admin,
+        {
+            "license_email": "owner@gmail.com",
+            "smtp_username": "owner@gmail.com",
+            "smtp_password": "abcd efgh ijkl mnop",
+            "smtp_port": "587",
+        },
+    )
+    assert updated["license_email"] == "owner@gmail.com"
+    assert updated["smtp_password"] == ""  # never echoed back by get_all
+
+    with closing(db.connect()) as conn:
+        stored = conn.execute("SELECT value FROM settings WHERE key = 'smtp_password'").fetchone()[0]
+    assert stored.startswith("enc:v1:")
+    assert "abcd efgh" not in stored
+
+    config = settings.smtp_config()
+    assert config["password"] == "abcd efgh ijkl mnop"
+    assert config["owner_email"] == "owner@gmail.com"
+    assert config["port"] == 587
+
+    # A blank password field keeps the existing secret.
+    settings.update(admin, {"restaurant_name": "Still Here", "smtp_password": ""})
+    assert settings.get("smtp_password") == "abcd efgh ijkl mnop"
+    assert settings.get("restaurant_name") == "Still Here"

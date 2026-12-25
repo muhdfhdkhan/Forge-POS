@@ -42,10 +42,23 @@ def test_initialize_creates_expected_schema_and_is_idempotent(tmp_path: Path) ->
             "purchases",
             "purchase_items",
             "expenses",
+            "suppliers",
+            "customer_ledger",
+            "employee_ledger",
+            "print_jobs",
+            "backup_runs",
         } <= tables
         assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         versions = [row["version"] for row in conn.execute("SELECT version FROM schema_migrations")]
-        assert versions == ["001_create_auth_tables.sql", "002_operations.sql"]
+        assert versions == [
+            "001_create_auth_tables.sql",
+            "002_operations.sql",
+            "003_operations_expansion.sql",
+        ]
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(purchases)")}
+        assert {"supplier_id", "paid_from", "posted_at", "void_reason"} <= columns
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+        assert "advance_balance_paisa" in columns
 
 
 def test_operations_migration_seeds_roles_settings_customers_and_tables(db: Database) -> None:
@@ -54,7 +67,7 @@ def test_operations_migration_seeds_roles_settings_customers_and_tables(db: Data
         assert roles == {"admin", "manager", "cashier", "kitchen", "accountant"}
 
         settings_count = conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0]
-        assert settings_count >= 14
+        assert settings_count >= 26
 
         walk_in = conn.execute("SELECT * FROM customers WHERE id = 1").fetchone()
         assert walk_in["name"] == "Walk-in Customer"

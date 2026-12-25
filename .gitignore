@@ -24,6 +24,10 @@ data/
 *.sqlite3
 *.log
 
+# ForgePOS activation files written into the install folder when the app runs
+.forgepos-install
+activation_config.json
+
 # Packaging / builds
 build/
 dist/

@@ -19,6 +19,8 @@ ALL_PERMISSIONS: tuple[str, ...] = (
     "users.manage",
     "settings.manage",
     "reports.view",
+    "purchases.manage",
+    "udhaar.manage",
 )
 
 PERMISSION_LABELS: dict[str, str] = {
@@ -26,13 +28,15 @@ PERMISSION_LABELS: dict[str, str] = {
     "pos.use": "Use POS and take payments",
     "orders.manage": "Create, edit and cancel orders",
     "sales.view": "View sales records",
-    "sales.void": "Void completed sales",
+    "sales.void": "Void or reopen completed sales",
     "products.manage": "Manage products and categories",
     "customers.manage": "Manage customers",
     "shifts.manage": "Open and close the register shift",
     "users.manage": "Manage staff accounts",
-    "settings.manage": "Change restaurant settings",
-    "reports.view": "View reports",
+    "settings.manage": "Change restaurant settings, backups and activation",
+    "reports.view": "View reports and sales history",
+    "purchases.manage": "Manage suppliers, purchases, expenses and stock",
+    "udhaar.manage": "Manage customer udhaar and employee advances",
 }
 
 
