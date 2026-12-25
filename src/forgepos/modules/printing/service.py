@@ -760,7 +760,7 @@ class PrintService:
         require_permission(actor, "purchases.manage")
         from forgepos.modules.purchases import PurchaseService  # local import avoids a cycle
 
-        purchase = PurchaseService(self._db, self._audit, self._settings).get_purchase(purchase_id)
+        purchase = PurchaseService(self._db, self._audit).get_purchase(purchase_id)
         settings = self._settings.get_all()
         text = format_purchase_voucher(
             purchase, settings, settings.get("currency_symbol") or "Rs.", is_reprint=is_reprint
