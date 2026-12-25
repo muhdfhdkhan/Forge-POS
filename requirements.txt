@@ -1,0 +1,15 @@
+# ForgePOS runtime dependencies
+# Tkinter/ttk, sqlite3 and hashlib ship with Python 3.10+ and need no install.
+Pillow>=10.3
+matplotlib>=3.8
+reportlab>=4.1
+openpyxl>=3.1
+python-escpos>=3.1
+bcrypt>=4.1
+cryptography>=42.0
+
+# Packaging (Windows .exe)
+pyinstaller>=6.6
+
+# Development / testing
+pytest>=8.0
