@@ -485,7 +485,7 @@ class BackupService:
             paths.activation_config_path,
         ):
             try:
-                cleanup().unlink(missing_ok=True)
+                paths.remove_file(cleanup())
             except OSError:
                 continue
 

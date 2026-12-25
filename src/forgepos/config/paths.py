@@ -98,3 +98,27 @@ def backups_dir() -> Path:
     folder = data_dir() / "backups"
     folder.mkdir(parents=True, exist_ok=True)
     return folder
+
+
+# ---------------------------------------------------------------------------
+# Hidden activation files (Windows refuses to overwrite or delete hidden files
+# until their hidden attribute is cleared, so every replace/delete goes through
+# these helpers).
+# ---------------------------------------------------------------------------
+def unhide_file(path: Path) -> None:
+    """Clear the Windows hidden attribute on ``path`` when it is set."""
+    try:
+        if os.name == "nt" and path.exists():
+            import ctypes
+
+            attrs = ctypes.windll.kernel32.GetFileAttributesW(str(path))
+            if attrs != -1 and attrs & 0x02:
+                ctypes.windll.kernel32.SetFileAttributesW(str(path), attrs & ~0x02)
+    except Exception:
+        pass
+
+
+def remove_file(path: Path) -> None:
+    """Delete ``path`` even when Windows has marked it hidden."""
+    unhide_file(path)
+    path.unlink(missing_ok=True)
