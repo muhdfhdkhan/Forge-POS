@@ -23,10 +23,48 @@ def test_initialize_creates_expected_schema_and_is_idempotent(tmp_path: Path) ->
             row["name"]
             for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
-        assert {"users", "audit_logs", "schema_migrations"} <= tables
+        assert {
+            "users",
+            "roles",
+            "audit_logs",
+            "schema_migrations",
+            "settings",
+            "categories",
+            "products",
+            "customers",
+            "dining_tables",
+            "shifts",
+            "cash_movements",
+            "orders",
+            "order_items",
+            "payments",
+            "inventory_movements",
+            "purchases",
+            "purchase_items",
+            "expenses",
+        } <= tables
         assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
         versions = [row["version"] for row in conn.execute("SELECT version FROM schema_migrations")]
-        assert versions == ["001_create_auth_tables.sql"]
+        assert versions == ["001_create_auth_tables.sql", "002_operations.sql"]
+
+
+def test_operations_migration_seeds_roles_settings_customers_and_tables(db: Database) -> None:
+    with closing(db.connect()) as conn:
+        roles = {row["code"] for row in conn.execute("SELECT code FROM roles")}
+        assert roles == {"admin", "manager", "cashier", "kitchen", "accountant"}
+
+        settings_count = conn.execute("SELECT COUNT(*) FROM settings").fetchone()[0]
+        assert settings_count >= 14
+
+        walk_in = conn.execute("SELECT * FROM customers WHERE id = 1").fetchone()
+        assert walk_in["name"] == "Walk-in Customer"
+        assert walk_in["is_default"] == 1
+
+        table_count = conn.execute("SELECT COUNT(*) FROM dining_tables WHERE is_active = 1").fetchone()[0]
+        assert table_count == 8
+
+        category_count = conn.execute("SELECT COUNT(*) FROM categories").fetchone()[0]
+        assert category_count >= 5
 
 
 def test_connect_returns_rows_by_column_name(tmp_path: Path) -> None:

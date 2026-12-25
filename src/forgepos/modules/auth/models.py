@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from sqlite3 import Row
 
 ROLE_LABELS: dict[str, str] = {
@@ -25,13 +25,20 @@ class User:
     is_active: bool
     last_login_at: str | None
     created_at: str
+    permissions: frozenset[str] = field(default_factory=frozenset)
 
     @property
     def role_label(self) -> str:
         return ROLE_LABELS.get(self.role, self.role.replace("_", " ").title())
 
+    def has(self, permission: str) -> bool:
+        """Return True when this user's role grants ``permission``."""
+        if self.role == "admin":
+            return True
+        return permission in self.permissions
+
     @classmethod
-    def from_row(cls, row: Row) -> "User":
+    def from_row(cls, row: Row, permissions: frozenset[str] | None = None) -> "User":
         return cls(
             id=int(row["id"]),
             username=str(row["username"]),
@@ -40,4 +47,5 @@ class User:
             is_active=bool(row["is_active"]),
             last_login_at=row["last_login_at"],
             created_at=str(row["created_at"]),
+            permissions=frozenset(permissions or ()),
         )

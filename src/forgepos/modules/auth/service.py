@@ -20,7 +20,7 @@ from forgepos.core.security import (
     verify_password,
 )
 from forgepos.modules.auth.models import User
-from forgepos.modules.auth.repository import UserRepository
+from forgepos.modules.auth.repository import RoleRepository, UserRepository
 
 INVALID_CREDENTIALS_MESSAGE = "Incorrect username or password. Please try again."
 DISABLED_ACCOUNT_MESSAGE = "This account is disabled. Please contact the administrator."
@@ -51,6 +51,7 @@ class InitialAdminData:
 class AuthService:
     def __init__(self, db: Database, audit: AuditRepository | None = None) -> None:
         self._repo = UserRepository(db)
+        self._roles = RoleRepository(db)
         self._audit = audit or AuditRepository(db)
 
     # ------------------------------------------------------------------ setup
@@ -187,7 +188,7 @@ class AuthService:
         row = self._repo.get_by_id(user_id)
         if row is None:
             raise AuthError("Account not found.")
-        return User.from_row(row)
+        return User.from_row(row, self._roles.permissions_for(str(row["role"])))
 
     @staticmethod
     def _parse_timestamp(value: str | None) -> datetime | None:
