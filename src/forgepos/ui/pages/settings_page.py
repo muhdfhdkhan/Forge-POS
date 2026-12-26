@@ -1,17 +1,25 @@
-"""Settings page: restaurant profile, receipt/currency, tax, backups and register rules."""
+"""Settings page: restaurant profile, receipts, printing, backups, activation and reset."""
 
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 from typing import Callable
 
 from forgepos.core.errors import ForgeError
+from forgepos.modules.backup import BackupFile, format_size
+from forgepos.modules.settings.service import PRINT_MODES
 from forgepos.ui.pages.base import BasePage
 from forgepos.ui.pages.common import ScrollArea
 from forgepos.ui.theme import COLORS, ui_font
 
 WIDTH_OPTIONS: tuple[str, ...] = ("80 mm", "58 mm")
+PRINT_MODE_LABELS: dict[str, str] = {
+    "customer": "Customer receipt only",
+    "kitchen": "Kitchen slip only",
+    "both": "Both receipt and kitchen slip",
+}
+PRINT_MODE_CODES: dict[str, str] = {label: code for code, label in PRINT_MODE_LABELS.items()}
 
 
 class SettingsPage(BasePage):
@@ -34,6 +42,47 @@ class SettingsPage(BasePage):
         self.time_var = tk.StringVar(value=values.get("closing_time", "23:59"))
         self.grace_var = tk.StringVar(value=values.get("auto_close_grace_minutes", "15"))
 
+        # ---- printing -------------------------------------------------------
+        stored_mode = values.get("print_mode", "both")
+        self.print_mode_var = tk.StringVar(
+            value=PRINT_MODE_LABELS.get(stored_mode, PRINT_MODE_LABELS["both"])
+        )
+        self.receipt_printer_var = tk.StringVar(value=values.get("receipt_printer", ""))
+        self.kitchen_printer_var = tk.StringVar(value=values.get("kitchen_printer", ""))
+        self.kitchen_prices_var = tk.BooleanVar(value=values.get("kitchen_show_prices") == "1")
+        self._print_note_var = tk.StringVar(value="")
+        try:
+            self._printers: list[str] = list(self.services.printing.available_printers())
+        except Exception:  # pragma: no cover - printer lookup must not break Settings
+            self._printers = []
+
+        # ---- scheduled backups ---------------------------------------------
+        self.backup_enabled_var = tk.BooleanVar(value=values.get("backup_enabled") == "1")
+        self.backup_times_var = tk.StringVar(value=values.get("backup_times", ""))
+        self.backup_retention_var = tk.StringVar(value=values.get("backup_retention", "30"))
+        self._backup_info_var = tk.StringVar(value="")
+        self._backup_files: dict[str, BackupFile] = {}
+
+        # ---- activation e-mail ---------------------------------------------
+        self.license_email_var = tk.StringVar(value=values.get("license_email", ""))
+        self.smtp_host_var = tk.StringVar(value=values.get("smtp_host", "smtp.gmail.com"))
+        self.smtp_port_var = tk.StringVar(value=values.get("smtp_port", "587"))
+        self.smtp_username_var = tk.StringVar(value=values.get("smtp_username", ""))
+        self.smtp_password_var = tk.StringVar()
+        self._activation_original = {
+            "license_email": values.get("license_email", ""),
+            "smtp_host": values.get("smtp_host", "smtp.gmail.com"),
+            "smtp_port": values.get("smtp_port", "587"),
+            "smtp_username": values.get("smtp_username", ""),
+        }
+        self._activation_status_var = tk.StringVar(value="")
+        self._activation_note_var = tk.StringVar(value="")
+
+        # ---- reset ----------------------------------------------------------
+        self._reset_password_var = tk.StringVar()
+        self._reset_confirm_var = tk.StringVar()
+        self._reset_note_var = tk.StringVar(value="")
+
         # ---- heading with save action ---------------------------------------
         head = ttk.Frame(self, style="App.TFrame")
         head.pack(fill="x", padx=16, pady=(12, 8))
@@ -42,7 +91,7 @@ class SettingsPage(BasePage):
         ttk.Label(titles, text="Settings", style="PageTitle.TLabel").pack(anchor="w")
         ttk.Label(
             titles,
-            text="Restaurant profile, receipts, tax, register closing rules and backups. Changes apply immediately after saving.",
+            text="Restaurant profile, receipts, printing, backups, activation and register rules. Changes apply after saving.",
             style="PageSub.TLabel",
         ).pack(anchor="w", pady=(1, 0))
         ttk.Button(
@@ -70,8 +119,21 @@ class SettingsPage(BasePage):
         right = ttk.Frame(body, style="App.TFrame")
         right.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
 
-        # ---- restaurant profile ---------------------------------------------
-        profile = self.card(left, padding=(12, 10))
+        self._build_profile(left)
+        self._build_receipt(left)
+        self._build_tax(left)
+        self._build_closing(left)
+        self._build_reset(left)
+        self._build_printing(right)
+        self._build_backups(right)
+        self._build_activation(right)
+
+        self._refresh_activation_status()
+        self.reload_backups()
+
+    # ---------------------------------------------------------------- profile
+    def _build_profile(self, column: ttk.Frame) -> None:
+        profile = self.card(column, padding=(12, 10))
         profile.pack(fill="x", pady=(0, 10))
         self._heading(profile, "Restaurant Profile", "Shown in the header and printed on receipts.")
         grid, add = self._form(profile)
@@ -87,8 +149,8 @@ class SettingsPage(BasePage):
         ).pack(side="left", padx=(6, 0))
         add("Logo file", logo_box, hint="Optional PNG/JPG image shown on printed receipts.")
 
-        # ---- receipt & currency --------------------------------------------
-        receipt = self.card(left, padding=(12, 10))
+    def _build_receipt(self, column: ttk.Frame) -> None:
+        receipt = self.card(column, padding=(12, 10))
         receipt.pack(fill="x", pady=(0, 10))
         self._heading(receipt, "Receipt & Currency", "Used for every amount and printed receipt.")
         grid, add = self._form(receipt)
@@ -105,22 +167,8 @@ class SettingsPage(BasePage):
         )
         add("Receipt width", width_box, stretch=False, hint="Thermal paper width: 80 mm standard or 58 mm compact.")
 
-        # ---- backup ---------------------------------------------------------
-        backup = self.card(left, padding=(12, 10))
-        backup.pack(fill="x")
-        self._heading(backup, "Backup Folder", "Where database backup copies will be stored.")
-        grid, add = self._form(backup)
-        backup_box = ttk.Frame(grid, style="White.TFrame")
-        ttk.Entry(backup_box, textvariable=self.backup_var, style="Form.TEntry").pack(
-            side="left", fill="x", expand=True
-        )
-        ttk.Button(
-            backup_box, text="Browse…", style="SmallGhost.TButton", command=self._browse_backup, cursor="hand2"
-        ).pack(side="left", padx=(6, 0))
-        add("Folder", backup_box)
-
-        # ---- tax ------------------------------------------------------------
-        tax = self.card(right, padding=(12, 10))
+    def _build_tax(self, column: ttk.Frame) -> None:
+        tax = self.card(column, padding=(12, 10))
         tax.pack(fill="x", pady=(0, 10))
         self._heading(tax, "Tax", "Tax is calculated on the discounted subtotal and rounded to the nearest paisa.")
         grid, add = self._form(tax)
@@ -141,9 +189,9 @@ class SettingsPage(BasePage):
             hint="Enter a rate between 0 and 100. Tax must be turned off when the rate is 0.",
         )
 
-        # ---- register closing ----------------------------------------------
-        closing = self.card(right, padding=(12, 10))
-        closing.pack(fill="x")
+    def _build_closing(self, column: ttk.Frame) -> None:
+        closing = self.card(column, padding=(12, 10))
+        closing.pack(fill="x", pady=(0, 10))
         self._heading(
             closing,
             "Register Closing",
@@ -179,6 +227,439 @@ class SettingsPage(BasePage):
             wraplength=520,
             justify="left",
         ).pack(anchor="w", pady=(8, 0))
+
+    # ---------------------------------------------------------------- printing
+    def _build_printing(self, column: ttk.Frame) -> None:
+        printing = self.card(column, padding=(12, 10))
+        printing.pack(fill="x", pady=(0, 10))
+        self._heading(
+            printing,
+            "Printing",
+            "Choose what the Sale Complete pop-up offers and which Windows printers receive receipts, kitchen slips and vouchers.",
+        )
+        grid, add = self._form(printing)
+        add(
+            "Default print choice",
+            ttk.Combobox(
+                grid,
+                textvariable=self.print_mode_var,
+                values=tuple(PRINT_MODE_LABELS.values()),
+                state="readonly",
+                style="Form.TCombobox",
+                width=28,
+            ),
+            stretch=False,
+            hint="Pre-selected in the Sale Complete pop-up after every sale. Staff can still pick another option for that sale.",
+        )
+        printer_values = tuple(self._printers)
+        add(
+            "Receipt printer",
+            ttk.Combobox(
+                grid,
+                textvariable=self.receipt_printer_var,
+                values=printer_values,
+                style="Form.TCombobox",
+                width=30,
+            ),
+            stretch=False,
+            hint="Windows printer name for customer receipts, purchase vouchers and reports. Leave blank to preview only.",
+        )
+        add(
+            "Kitchen printer",
+            ttk.Combobox(
+                grid,
+                textvariable=self.kitchen_printer_var,
+                values=printer_values,
+                style="Form.TCombobox",
+                width=30,
+            ),
+            stretch=False,
+            hint="Windows printer name for kitchen slips. Leave blank to skip kitchen printing (slips are still previewed).",
+        )
+        add(
+            "",
+            ttk.Checkbutton(
+                grid,
+                text="Show prices on kitchen slips",
+                variable=self.kitchen_prices_var,
+                style="Form.TCheckbutton",
+            ),
+            stretch=False,
+        )
+        test_row = ttk.Frame(grid, style="White.TFrame")
+        ttk.Button(
+            test_row,
+            text="Print Test Page",
+            style="SmallGhost.TButton",
+            command=self._print_test_page,
+            cursor="hand2",
+        ).pack(side="left")
+        self._print_note_label = tk.Label(
+            test_row,
+            textvariable=self._print_note_var,
+            bg=COLORS["workspace"],
+            fg=COLORS["muted"],
+            font=ui_font(9),
+            wraplength=300,
+            justify="left",
+            anchor="w",
+        )
+        self._print_note_label.pack(side="left", padx=(10, 0))
+        add("", test_row)
+        if not self._printers:
+            ttk.Label(
+                printing,
+                text="Windows did not report any installed printers. You can still type a printer name above; printed slips stay as previews until a printer is set.",
+                style="CardText.TLabel",
+                wraplength=520,
+                justify="left",
+            ).pack(anchor="w", pady=(6, 0))
+
+    def _print_test_page(self) -> None:
+        printer = self.receipt_printer_var.get().strip()
+        try:
+            job = self.services.printing.print_test_page(self.user, printer)
+        except (ForgeError, ValueError) as exc:
+            self._set_print_note(str(exc), error=True)
+            return
+        if job.status == "printed":
+            self._set_print_note(f"Test page sent to {printer}.", error=False)
+        else:
+            self._set_print_note(
+                f"Test page failed: {job.error or 'printer did not respond'}. Check the printer name and that it is online.",
+                error=True,
+            )
+
+    def _set_print_note(self, message: str, *, error: bool) -> None:
+        self._print_note_var.set(message)
+        self._print_note_label.configure(fg=COLORS["error"] if error else COLORS["success"])
+
+    # ---------------------------------------------------------------- backups
+    def _build_backups(self, column: ttk.Frame) -> None:
+        backup = self.card(column, padding=(12, 10))
+        backup.pack(fill="x", pady=(0, 10))
+        self._heading(
+            backup,
+            "Backups & Restore",
+            "Backup Now copies the database to the chosen folder. Scheduled backups run at the times below while ForgePOS is open (a missed time runs at the next launch).",
+        )
+        grid, add = self._form(backup)
+        backup_box = ttk.Frame(grid, style="White.TFrame")
+        ttk.Entry(backup_box, textvariable=self.backup_var, style="Form.TEntry").pack(
+            side="left", fill="x", expand=True
+        )
+        ttk.Button(
+            backup_box, text="Browse…", style="SmallGhost.TButton", command=self._browse_backup, cursor="hand2"
+        ).pack(side="left", padx=(6, 0))
+        add("Backup folder", backup_box, hint="Leave blank to use the default ForgePOS data folder (backups subfolder).")
+        add(
+            "",
+            ttk.Checkbutton(
+                grid,
+                text="Run automatic backups on this computer",
+                variable=self.backup_enabled_var,
+                style="Form.TCheckbutton",
+            ),
+            stretch=False,
+        )
+        add(
+            "Backup times",
+            ttk.Entry(grid, textvariable=self.backup_times_var, style="Form.TEntry"),
+            hint="One or more 24-hour times separated by commas, for example 14:00, 22:30. Up to 12 times per day.",
+        )
+        add(
+            "Backups to keep",
+            ttk.Entry(grid, textvariable=self.backup_retention_var, style="Form.TEntry", width=8),
+            stretch=False,
+            hint="Oldest automatic and manual backups beyond this number are removed (1–365).",
+        )
+
+        buttons = ttk.Frame(backup, style="White.TFrame")
+        buttons.pack(fill="x", pady=(8, 0))
+        ttk.Button(
+            buttons, text="Backup Now", style="SmallPrimary.TButton", command=self._backup_now, cursor="hand2"
+        ).pack(side="left")
+        ttk.Button(
+            buttons, text="Restore Selected", style="SmallGhost.TButton", command=self._restore_selected, cursor="hand2"
+        ).pack(side="left", padx=(6, 0))
+        ttk.Button(
+            buttons, text="Refresh List", style="SmallGhost.TButton", command=self.reload_backups, cursor="hand2"
+        ).pack(side="left", padx=(6, 0))
+        ttk.Label(
+            buttons, text="Backup Now uses the saved folder.", style="Hint.TLabel"
+        ).pack(side="left", padx=(10, 0))
+
+        self._backup_info_label = tk.Label(
+            backup,
+            textvariable=self._backup_info_var,
+            bg=COLORS["workspace"],
+            fg=COLORS["muted"],
+            font=ui_font(9),
+            anchor="w",
+            justify="left",
+            wraplength=520,
+        )
+        self._backup_info_label.pack(fill="x", pady=(7, 5))
+
+        wrap, self._backup_tree = self.make_tree(
+            backup,
+            ("file", "modified", "size", "kind"),
+            {"file": "Backup File", "modified": "Modified", "size": "Size", "kind": "Type"},
+            {"file": 250, "modified": 135, "size": 70, "kind": 75},
+            anchors={"size": "e"},
+            stretch={"file": True},
+            height=5,
+        )
+        wrap.pack(fill="x")
+        self._backup_tree.bind("<Double-1>", lambda _event: self._restore_selected())
+
+    def reload_backups(self) -> None:
+        """Refresh the backup file list and last-run summary."""
+        if not hasattr(self, "_backup_tree") or not self._backup_tree.winfo_exists():
+            return
+        try:
+            files = self.services.backup.list_backup_files()
+            history = self.services.backup.list_history(limit=1)
+            folder = self.services.backup.target_dir()
+            retention = self.services.settings.get("backup_retention") or "30"
+        except (ForgeError, ValueError) as exc:
+            self._backup_info_var.set(str(exc))
+            return
+        self._backup_files = {item.name: item for item in files}
+        self._backup_tree.delete(*self._backup_tree.get_children())
+        for index, item in enumerate(files):
+            tags: tuple[str, ...] = ("odd",) if index % 2 else ()
+            self._backup_tree.insert(
+                "",
+                "end",
+                iid=item.name,
+                values=(
+                    item.name,
+                    item.modified_at,
+                    format_size(item.size_bytes),
+                    "Safety" if item.is_pre_safety else "Regular",
+                ),
+                tags=tags,
+            )
+        last = "never"
+        if history:
+            record = history[0]
+            last = f"{record.created_at} ({record.trigger}, {record.file_name})"
+        self._backup_info_var.set(
+            f"Folder: {folder}  ·  {len(files)} backup file(s), keeping newest {retention}  ·  Last backup: {last}"
+        )
+
+    def _backup_now(self) -> None:
+        try:
+            record = self.services.backup.backup_now(self.user)
+        except (ForgeError, ValueError, OSError) as exc:
+            self._set_status(f"Backup failed: {exc}", error=True)
+            return
+        self.reload_backups()
+        self._set_status(f"Backup created: {record.file_name}", error=False)
+
+    def _restore_selected(self) -> None:
+        selection = self._backup_tree.selection()
+        if not selection:
+            self._set_status("Select a backup file to restore first.", error=True)
+            return
+        item = self._backup_files.get(selection[0])
+        if item is None:
+            return
+        confirmed = messagebox.askyesno(
+            "ForgePOS — Restore Backup",
+            (
+                f"Restore {item.name}?\n\n"
+                "The current database, products, sales, staff and settings will be replaced with "
+                "the contents of this backup. A safety backup of the current data is saved first. "
+                "You will be signed out and must sign in again with an account from the restored backup."
+            ),
+            parent=self,
+        )
+        if not confirmed:
+            return
+        try:
+            self.services.backup.restore_backup(self.user, item.path)
+        except (ForgeError, ValueError, OSError) as exc:
+            self._set_status(f"Restore failed: {exc}", error=True)
+            return
+        self.services.on_restore()
+
+    # -------------------------------------------------------------- activation
+    def _build_activation(self, column: ttk.Frame) -> None:
+        card = self.card(column, padding=(12, 10))
+        card.pack(fill="x", pady=(0, 10))
+        self._heading(
+            card,
+            "Security & Activation",
+            "This copy is bound to this computer. If its program folder is copied to another computer, ForgePOS asks for a one-time code e-mailed to the owner's Gmail address.",
+        )
+        self._activation_status_label = tk.Label(
+            card,
+            textvariable=self._activation_status_var,
+            bg=COLORS["soft"],
+            fg=COLORS["text"],
+            font=ui_font(9),
+            anchor="w",
+            justify="left",
+            padx=10,
+            pady=8,
+            wraplength=500,
+        )
+        self._activation_status_label.pack(fill="x", pady=(8, 8))
+
+        grid, add = self._form(card)
+        add(
+            "Owner e-mail",
+            ttk.Entry(grid, textvariable=self.license_email_var, style="Form.TEntry"),
+            hint="The Gmail address that receives activation codes (for example owner@gmail.com).",
+        )
+        add(
+            "Gmail address",
+            ttk.Entry(grid, textvariable=self.smtp_username_var, style="Form.TEntry"),
+            hint="The Gmail account used to send the codes. Usually the same as the owner e-mail.",
+        )
+        add(
+            "Gmail App Password",
+            ttk.Entry(grid, textvariable=self.smtp_password_var, style="Form.TEntry", show="•"),
+            hint="16-character Google App Password (not the normal Gmail password). Leave blank while saving other settings to keep the stored one.",
+        )
+        add(
+            "SMTP server",
+            ttk.Entry(grid, textvariable=self.smtp_host_var, style="Form.TEntry", width=22),
+            stretch=False,
+            hint="Gmail: smtp.gmail.com",
+        )
+        add(
+            "SMTP port",
+            ttk.Entry(grid, textvariable=self.smtp_port_var, style="Form.TEntry", width=8),
+            stretch=False,
+            hint="Gmail: 587 (TLS).",
+        )
+        row = ttk.Frame(card, style="White.TFrame")
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Button(
+            row,
+            text="Send Test Email",
+            style="SmallGhost.TButton",
+            command=self._send_test_email,
+            cursor="hand2",
+        ).pack(side="left")
+        self._activation_note_label = tk.Label(
+            row,
+            textvariable=self._activation_note_var,
+            bg=COLORS["workspace"],
+            fg=COLORS["muted"],
+            font=ui_font(9),
+            wraplength=380,
+            justify="left",
+            anchor="w",
+        )
+        self._activation_note_label.pack(side="left", padx=(10, 0))
+
+    def _refresh_activation_status(self) -> None:
+        try:
+            status = self.services.licensing.status()
+        except Exception as exc:  # pragma: no cover - status must not break Settings
+            self._activation_status_var.set(f"Activation status unavailable: {exc}")
+            return
+        if status.activated:
+            headline = f"Activated on this computer  ·  {status.method_label}"
+        else:
+            headline = "Activation required on this computer — open a new copy here needs an e-mailed code"
+        email_line = (
+            f"Activation e-mail ready for copied copies: {status.owner_email_masked}"
+            if status.activation_email_ready
+            else "Activation e-mail not configured yet — save the fields below to copy them into the program folder."
+        )
+        lines = [
+            headline,
+            f"Computer: {status.machine_name}  ·  Computer ID: {status.computer_id or '—'}"
+            + (f"  ·  Activated: {status.activated_at}" if status.activated and status.activated_at else ""),
+            email_line,
+        ]
+        self._activation_status_var.set("\n".join(lines))
+
+    def _send_test_email(self) -> None:
+        self._set_activation_note("Sending test e-mail…", error=False)
+        try:
+            result = self.services.licensing.send_test_email(self.user)
+        except (ForgeError, ValueError, OSError) as exc:
+            self._set_activation_note(str(exc), error=True)
+            return
+        self._refresh_activation_status()
+        self._set_activation_note(
+            f"Test e-mail sent to {result.get('masked') or result.get('email')}.", error=False
+        )
+
+    def _set_activation_note(self, message: str, *, error: bool) -> None:
+        self._activation_note_var.set(message)
+        self._activation_note_label.configure(
+            fg=COLORS["error"] if error else COLORS["success"]
+        )
+
+    # ------------------------------------------------------------------- reset
+    def _build_reset(self, column: ttk.Frame) -> None:
+        reset = self.card(column, padding=(12, 10))
+        reset.pack(fill="x")
+        self._heading(
+            reset,
+            "Reset Software",
+            "Erases all data — products, sales, customers, staff accounts, settings and local backups list — after saving a safety backup (pre-reset) in the backup folder. This computer's activation is cleared and ForgePOS starts again with first-time setup.",
+        )
+        grid, add = self._form(reset)
+        add(
+            "Admin password",
+            ttk.Entry(grid, textvariable=self._reset_password_var, style="Form.TEntry", show="•"),
+        )
+        add(
+            "Type RESET to confirm",
+            ttk.Entry(grid, textvariable=self._reset_confirm_var, style="Form.TEntry"),
+        )
+        row = ttk.Frame(reset, style="White.TFrame")
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Button(
+            row,
+            text="Reset Software",
+            style="SmallDanger.TButton",
+            command=self._reset_software,
+            cursor="hand2",
+        ).pack(side="left")
+        self._reset_note_label = ttk.Label(
+            row,
+            textvariable=self._reset_note_var,
+            style="SmallError.TLabel",
+            wraplength=380,
+            justify="left",
+        )
+        self._reset_note_label.pack(side="left", padx=(10, 0))
+
+    def _reset_software(self) -> None:
+        self._reset_note_var.set("")
+        confirmed = messagebox.askyesno(
+            "ForgePOS — Reset Software",
+            (
+                "Reset ForgePOS on this computer?\n\n"
+                "All products, sales, customers, staff accounts and settings will be erased. "
+                "A pre-reset safety backup is saved in the backup folder first. "
+                "This cannot be undone from inside ForgePOS unless you restore a backup."
+            ),
+            parent=self,
+        )
+        if not confirmed:
+            return
+        try:
+            result = self.services.backup.reset_software(
+                self.user,
+                password=self._reset_password_var.get(),
+                confirmation=self._reset_confirm_var.get(),
+            )
+        except (ForgeError, ValueError, OSError) as exc:
+            self._reset_note_var.set(str(exc))
+            return
+        self._reset_password_var.set("")
+        self._reset_confirm_var.set("")
+        self.services.on_reset()
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
@@ -252,7 +733,21 @@ class SettingsPage(BasePage):
             "auto_close_enabled": "1" if self.auto_close_var.get() else "0",
             "closing_time": self.time_var.get(),
             "auto_close_grace_minutes": self.grace_var.get(),
+            "print_mode": PRINT_MODE_CODES.get(self.print_mode_var.get(), "both"),
+            "receipt_printer": self.receipt_printer_var.get(),
+            "kitchen_printer": self.kitchen_printer_var.get(),
+            "kitchen_show_prices": "1" if self.kitchen_prices_var.get() else "0",
+            "backup_enabled": "1" if self.backup_enabled_var.get() else "0",
+            "backup_times": self.backup_times_var.get(),
+            "backup_retention": self.backup_retention_var.get(),
+            "license_email": self.license_email_var.get(),
+            "smtp_host": self.smtp_host_var.get(),
+            "smtp_port": self.smtp_port_var.get(),
+            "smtp_username": self.smtp_username_var.get(),
         }
+        password = self.smtp_password_var.get().strip()
+        if password:
+            values["smtp_password"] = password
         try:
             updated = self.services.settings.update(self.user, values)
         except (ForgeError, ValueError) as exc:
@@ -260,4 +755,32 @@ class SettingsPage(BasePage):
             return
         self.symbol = updated.get("currency_symbol") or "Rs."
         self.shell.refresh_header()
-        self._set_status("Settings saved.", error=False)
+
+        synced = False
+        activation_changed = bool(password) or any(
+            values.get(key, "") != self._activation_original.get(key, "")
+            for key in ("license_email", "smtp_host", "smtp_port", "smtp_username")
+        )
+        config = self.services.settings.smtp_config()
+        complete = bool(config.get("owner_email") and config.get("username") and config.get("password"))
+        if activation_changed or complete:
+            try:
+                synced = self.services.licensing.sync_from_settings(self.user)
+            except (ForgeError, ValueError, OSError) as exc:
+                self._set_status(f"Settings saved, but activation config could not be written: {exc}", error=True)
+                self.smtp_password_var.set("")
+                self._refresh_activation_status()
+                return
+        self.smtp_password_var.set("")
+        self._activation_original = {
+            "license_email": values["license_email"],
+            "smtp_host": values["smtp_host"],
+            "smtp_port": self.services.settings.get("smtp_port"),
+            "smtp_username": values["smtp_username"],
+        }
+        self._refresh_activation_status()
+        self.reload_backups()
+        message = "Settings saved."
+        if synced:
+            message += " Activation e-mail configuration copied to the program folder."
+        self._set_status(message, error=False)

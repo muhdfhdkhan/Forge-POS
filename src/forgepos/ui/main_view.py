@@ -30,7 +30,10 @@ NAV_ITEMS: tuple[tuple[str, str, str], ...] = (
     ("orders", "Orders", "orders.manage"),
     ("sales", "Sales", "sales.view"),
     ("products", "Products", "products.manage"),
+    ("purchases", "Purchases", "purchases.manage"),
     ("customers", "Customers", "customers.manage"),
+    ("udhaar", "Udhaar", "udhaar.manage"),
+    ("reports", "Reports", "reports.view"),
     ("register", "Register", "shifts.manage"),
     ("users", "Users & Roles", "users.manage"),
     ("settings", "Settings", "settings.manage"),
@@ -80,6 +83,11 @@ class MainView(ttk.Frame):
         try:
             self.services.register.check_auto_close()
         except (ForgeError, sqlite3.Error):
+            pass
+        # Run any scheduled backup slot that was missed while ForgePOS was closed.
+        try:
+            self.services.backup.check_due()
+        except (ForgeError, sqlite3.Error, OSError):
             pass
         self.refresh_header()
         self.refresh_shift_status()
@@ -317,7 +325,19 @@ class MainView(ttk.Frame):
         self._clock_job = self.after(1000, self._tick)
 
     def _watchdog(self) -> None:
-        """Check the register auto-close rule while the workspace is open."""
+        """Run periodic work: register auto-close and scheduled backups."""
+        try:
+            created = self.services.backup.check_due()
+        except (ForgeError, sqlite3.Error, OSError):
+            created = []
+        if created and self._active_key == "settings":
+            page = self._page
+            reload = getattr(page, "reload_backups", None)
+            if callable(reload) and page is not None and page.winfo_exists():
+                try:
+                    reload()
+                except (ForgeError, sqlite3.Error):
+                    pass
         closed = None
         try:
             closed = self.services.register.check_auto_close()
