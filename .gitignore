@@ -32,6 +32,7 @@ activation_config.json
 build/
 dist/
 *.spec
+!packaging/*.spec
 release/
 
 # IDE / OS
