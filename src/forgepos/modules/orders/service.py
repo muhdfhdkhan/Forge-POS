@@ -829,6 +829,7 @@ class OrderService:
                 shift_id = int(shift["id"])
 
                 order_no = str(row["order_no"] or f"ORD-{int(row['id']):05d}")
+                invoice_no = f"INV-{order_id:05d}"
                 total = int(row["total_paisa"])
                 customer_id = int(row["customer_id"]) if row["customer_id"] is not None else None
                 symbol = self._settings.get("currency_symbol") or "Rs."
@@ -920,9 +921,24 @@ class OrderService:
                         """,
                         (new_balance, customer_id),
                     )
+                    conn.execute(
+                        """
+                        INSERT INTO customer_ledger
+                            (customer_id, entry_type, amount_paisa, balance_after_paisa,
+                             reference_type, reference_id, note, created_by)
+                        VALUES (?, 'credit_sale', ?, ?, 'order', ?, ?, ?)
+                        """,
+                        (
+                            customer_id,
+                            credit_total,
+                            new_balance,
+                            order_id,
+                            f"Credit sale {invoice_no} ({order_no})",
+                            actor_id,
+                        ),
+                    )
 
                 # ---- payments, cash drawer and invoice ---------------------------
-                invoice_no = f"INV-{order_id:05d}"
                 totals_by_method: dict[str, int] = {}
                 for entry in normalised:
                     method = str(entry["method"])
@@ -994,6 +1010,216 @@ class OrderService:
                     conn=conn,
                 )
         return self.get_order(order_id)
+
+    def _reverse_completed_sale(
+        self, actor: object, order_id: int, reason: str, *, target_status: str
+    ) -> Order:
+        """Shared reversal for reopening (``open``) or voiding (``cancelled``) a sale.
+
+        The sale must belong to the currently open register shift so cash is
+        refunded from the same drawer and no closed shift is altered. Stock,
+        cash, customer credit, payments and the order record change together.
+        """
+        require_permission(actor, "sales.void")
+        verb = "reopen" if target_status == "open" else "void"
+        reason = _text(reason)
+        if not reason:
+            raise ForgeError(f"Enter a reason to {verb} this sale.")
+        actor_id, actor_name = _actor_fields(actor)
+        if actor_id is None:
+            raise ForgeError(f"Sign in before you {verb} a sale.")
+
+        with closing(self._db.connect()) as conn:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+                if row is None:
+                    raise ForgeError("Order not found.")
+                if row["status"] != "completed":
+                    raise ForgeError(f"Only completed sales can be {verb}ed.")
+                shift = conn.execute(
+                    "SELECT id FROM shifts WHERE status = 'open' LIMIT 1"
+                ).fetchone()
+                if shift is None:
+                    raise ForgeError(
+                        f"Open the register shift before you {verb} a sale. "
+                        "Cash and shift totals must be reversed in the active shift."
+                    )
+                current_shift_id = int(shift["id"])
+                if row["shift_id"] is None or int(row["shift_id"]) != current_shift_id:
+                    raise ForgeError(
+                        f"Only sales from the currently open register shift can be {verb}ed. "
+                        "This sale belongs to an earlier, closed shift."
+                    )
+
+                invoice_no = str(row["invoice_no"] or f"INV-{order_id:05d}")
+                order_no = str(row["order_no"] or f"ORD-{order_id:05d}")
+                note_action = "Reopened" if target_status == "open" else "Voided"
+                movement_ref = "sale_reopen" if target_status == "open" else "sale_void"
+
+                # ---- put the sold stock back ----------------------------------
+                items = conn.execute(
+                    "SELECT product_id, quantity FROM order_items WHERE order_id = ? ORDER BY id",
+                    (order_id,),
+                ).fetchall()
+                restored_units = 0
+                for item in items:
+                    if item["product_id"] is None:
+                        continue
+                    pid = int(item["product_id"])
+                    quantity = int(item["quantity"])
+                    product = conn.execute(
+                        "SELECT name, stock_quantity FROM products WHERE id = ?", (pid,)
+                    ).fetchone()
+                    if product is None:
+                        raise ForgeError(
+                            "A product on this sale no longer exists, so its stock cannot be restored."
+                        )
+                    after = int(product["stock_quantity"]) + quantity
+                    conn.execute(
+                        """
+                        UPDATE products
+                        SET stock_quantity = ?, updated_at = datetime('now', 'localtime')
+                        WHERE id = ?
+                        """,
+                        (after, pid),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO inventory_movements
+                            (product_id, change_qty, quantity_after, reason, reference_type,
+                             reference_id, note, user_id)
+                        VALUES (?, ?, ?, 'adjustment', ?, ?, ?, ?)
+                        """,
+                        (
+                            pid,
+                            quantity,
+                            after,
+                            movement_ref,
+                            order_id,
+                            f"{note_action} {invoice_no}: {reason}",
+                            actor_id,
+                        ),
+                    )
+                    restored_units += quantity
+
+                # ---- reverse payments, cash and customer credit ---------------
+                payments = conn.execute(
+                    "SELECT method, amount_paisa FROM payments WHERE order_id = ? ORDER BY id",
+                    (order_id,),
+                ).fetchall()
+                cash_total = sum(
+                    int(pay["amount_paisa"]) for pay in payments if pay["method"] == "cash"
+                )
+                credit_total = sum(
+                    int(pay["amount_paisa"]) for pay in payments if pay["method"] == "credit"
+                )
+                if cash_total > 0:
+                    conn.execute(
+                        """
+                        INSERT INTO cash_movements
+                            (shift_id, movement_type, amount_paisa, reference_type,
+                             reference_id, note, created_by)
+                        VALUES (?, 'refund', ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            current_shift_id,
+                            -cash_total,
+                            movement_ref,
+                            order_id,
+                            f"{note_action} {invoice_no}: {reason}",
+                            actor_id,
+                        ),
+                    )
+                if credit_total > 0 and row["customer_id"] is not None:
+                    customer_id = int(row["customer_id"])
+                    customer = conn.execute(
+                        "SELECT name, balance_paisa FROM customers WHERE id = ?", (customer_id,)
+                    ).fetchone()
+                    if customer is None:
+                        raise ForgeError(
+                            "The customer on this credit sale no longer exists, "
+                            "so the udhaar balance cannot be reversed."
+                        )
+                    new_balance = int(customer["balance_paisa"]) - credit_total
+                    conn.execute(
+                        """
+                        UPDATE customers
+                        SET balance_paisa = ?, updated_at = datetime('now', 'localtime')
+                        WHERE id = ?
+                        """,
+                        (new_balance, customer_id),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO customer_ledger
+                            (customer_id, entry_type, amount_paisa, balance_after_paisa,
+                             reference_type, reference_id, note, created_by)
+                        VALUES (?, 'reopen', ?, ?, 'order', ?, ?, ?)
+                        """,
+                        (
+                            customer_id,
+                            -credit_total,
+                            new_balance,
+                            order_id,
+                            f"{note_action} {invoice_no}: {reason}",
+                            actor_id,
+                        ),
+                    )
+                conn.execute("DELETE FROM payments WHERE order_id = ?", (order_id,))
+
+                if target_status == "open":
+                    conn.execute(
+                        """
+                        UPDATE orders
+                        SET status = 'open', invoice_no = NULL, paid_paisa = 0, due_paisa = 0,
+                            payment_summary = '', shift_id = NULL, completed_at = NULL,
+                            updated_at = datetime('now', 'localtime')
+                        WHERE id = ? AND status = 'completed'
+                        """,
+                        (order_id,),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE orders
+                        SET status = 'cancelled',
+                            cancelled_at = datetime('now', 'localtime'),
+                            cancel_reason = ?,
+                            updated_at = datetime('now', 'localtime')
+                        WHERE id = ? AND status = 'completed'
+                        """,
+                        (f"Voided: {reason}", order_id),
+                    )
+                self._audit.log(
+                    "sale.reopened" if target_status == "open" else "sale.voided",
+                    user_id=actor_id,
+                    username=actor_name,
+                    entity_type="order",
+                    entity_id=order_id,
+                    detail=(
+                        f"invoice={invoice_no}, order_no={order_no}, reason={reason}, "
+                        f"cash_refund={format_amount(cash_total)}, "
+                        f"credit_reversed={format_amount(credit_total)}, "
+                        f"stock_units_restored={restored_units}"
+                    ),
+                    conn=conn,
+                )
+        return self.get_order(order_id)
+
+    def reopen_sale(self, actor: object, order_id: int, reason: str) -> Order:
+        """Reverse a completed sale and put it back on the POS as an open order.
+
+        Requires ``sales.void``, a reason, an open register shift and a sale
+        that belongs to that same open shift. Stock is restored, cash is
+        refunded from the drawer, customer udhaar is credited back and the
+        payments are removed so the corrected order can be checked out again.
+        """
+        return self._reverse_completed_sale(actor, order_id, reason, target_status="open")
+
+    def void_sale(self, actor: object, order_id: int, reason: str) -> Order:
+        """Reverse a completed sale and cancel it permanently (keeps the invoice number)."""
+        return self._reverse_completed_sale(actor, order_id, reason, target_status="cancelled")
 
     def cancel_order(self, actor: object, order_id: int, reason: str) -> Order:
         """Cancel an open order with a reason. Completed sales cannot be cancelled here."""
