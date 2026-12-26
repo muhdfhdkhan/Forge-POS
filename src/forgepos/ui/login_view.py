@@ -52,6 +52,7 @@ class LoginView(ttk.Frame):
         self._password_var = tk.StringVar()
         self._confirm_var = tk.StringVar()
         self._fullname_var = tk.StringVar()
+        self._initial_notice = initial_notice
 
         self._build_layout()
 
@@ -293,6 +294,18 @@ class LoginView(ttk.Frame):
             justify="left",
         ).grid(row=row, column=0, sticky="w", pady=(4, 12))
         row += 1
+
+        if self._initial_notice:
+            banner = ttk.Frame(form, style="Notice.TFrame", padding=(12, 9))
+            banner.grid(row=row, column=0, sticky="ew", pady=(0, 12))
+            ttk.Label(
+                banner,
+                text=self._initial_notice,
+                style="NoticeText.TLabel",
+                wraplength=_WRAP - 24,
+                justify="left",
+            ).pack(fill="x")
+            row += 1
 
         self._fullname_var = tk.StringVar()
         self._username_var = tk.StringVar()
