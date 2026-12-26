@@ -8,12 +8,14 @@ from tkinter import ttk
 
 from forgepos.core.errors import ForgeError
 from forgepos.core.money import format_money
+from forgepos.modules.auth.permissions import has_permission
 from forgepos.modules.orders import ORDER_TYPE_LABELS, Order
 from forgepos.ui.pages.base import BasePage
 from forgepos.ui.pages.common import short_datetime
 from forgepos.ui.pages.orders_page import order_party
 from forgepos.ui.theme import COLORS, ui_font
-from forgepos.ui.widgets import ModalDialog
+from forgepos.ui.widgets import ModalDialog, ReasonDialog, ReceiptDialog
+from forgepos.ui.widgets.receipt_dialog import outcome_summary
 
 TYPE_FILTERS: dict[str, str | None] = {
     "All types": None,
@@ -26,9 +28,25 @@ TYPE_FILTERS: dict[str, str | None] = {
 class SalesDetailDialog(ModalDialog):
     """Read-only view of a completed sale: items, payments and totals."""
 
-    def __init__(self, parent: tk.Misc, *, order: Order, symbol: str) -> None:
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        order: Order,
+        symbol: str,
+        services=None,
+        user=None,
+        on_reopen=None,
+        on_void=None,
+        on_settings=None,
+    ) -> None:
         self.order = order
         self._symbol = symbol
+        self._services = services
+        self._user = user
+        self._on_reopen = on_reopen
+        self._on_void = on_void
+        self._on_settings = on_settings
         super().__init__(
             parent,
             f"Sale Details — {order.display_ref}",
@@ -180,6 +198,126 @@ class SalesDetailDialog(ModalDialog):
                 anchor="e",
             ).grid(row=row, column=1, sticky="e", pady=(1, 1))
 
+        # ---- actions (print / reopen / void) -------------------------------
+        if self._services is not None and self._user is not None:
+            ttk.Separator(body, orient="horizontal").pack(fill="x", pady=(12, 8))
+            actions = ttk.Frame(body, style="Form.TFrame")
+            actions.pack(fill="x")
+            ttk.Button(
+                actions,
+                text="Reprint Receipt / Kitchen Slip",
+                style="SmallPrimary.TButton",
+                command=self._print,
+                cursor="hand2",
+            ).pack(side="left")
+            can_reverse = has_permission(self._user, "sales.void")
+            status_text = ""
+            if not can_reverse:
+                status_text = "Reopen and void need the sales.void permission."
+            elif order.status == "completed":
+                ttk.Button(
+                    actions,
+                    text="Reopen for Edit",
+                    style="SmallGhost.TButton",
+                    command=self._reopen,
+                    cursor="hand2",
+                ).pack(side="left", padx=(8, 0))
+                ttk.Button(
+                    actions,
+                    text="Void Sale",
+                    style="SmallDanger.TButton",
+                    command=self._void,
+                    cursor="hand2",
+                ).pack(side="left", padx=(8, 0))
+                status_text = "Reopen puts the sale back on the POS; void cancels it and keeps the invoice number."
+            self._action_note = ttk.Label(
+                body, text=status_text, style="Hint.TLabel", wraplength=600, justify="left"
+            )
+            self._action_note.pack(anchor="w", pady=(8, 0))
+        else:
+            self._action_note = None
+
+    # ----------------------------------------------------------------- actions
+    def _set_action_note(self, message: str, *, error: bool = False) -> None:
+        if self._action_note is not None and self._action_note.winfo_exists():
+            self._action_note.configure(
+                text=message, style="SmallError.TLabel" if error else "Hint.TLabel"
+            )
+
+    def _print(self) -> None:
+        result = ReceiptDialog.show(
+            self,
+            order=self.order,
+            services=self._services,
+            user=self._user,
+            is_reprint=True,
+        )
+        if result == "settings":
+            self.close()
+            if callable(self._on_settings):
+                self._on_settings()
+            return
+        if result is not None and self._action_note is not None:
+            self._action_note.configure(text=outcome_summary(result))
+
+    def _ask_reason(self, *, title: str, subtitle: str, label: str, save_text: str) -> str | None:
+        reason = ReasonDialog.show(
+            self,
+            title=title,
+            subtitle=subtitle,
+            label=label,
+            save_text=save_text,
+        )
+        return reason if isinstance(reason, str) and reason else None
+
+    def _reopen(self) -> None:
+        reason = self._ask_reason(
+            title=f"Reopen Sale {self.order.display_ref}",
+            subtitle=(
+                "Stock is returned, cash is refunded from the open drawer and any udhaar is "
+                "reversed. The sale goes back to the POS as an open order so you can correct it "
+                "and check it out again under the same invoice number."
+            ),
+            label="Reason for reopening",
+            save_text="Reopen Sale",
+        )
+        if reason is None:
+            return
+        try:
+            reopened = self._services.orders.reopen_sale(self._user, self.order.id, reason)
+        except (ForgeError, ValueError) as exc:
+            self._set_action_note(str(exc), error=True)
+            return
+        callback = self._on_reopen
+        self.result = "reopened"
+        self.close()
+        if callable(callback):
+            callback(reopened.id)
+
+    def _void(self) -> None:
+        reason = self._ask_reason(
+            title=f"Void Sale {self.order.display_ref}",
+            subtitle=(
+                "Voiding cancels this sale permanently. Stock is returned, cash is refunded "
+                "from the open drawer and any udhaar is reversed. The invoice number stays in "
+                "history as voided."
+            ),
+            label="Reason for voiding",
+            save_text="Void Sale",
+        )
+        if reason is None:
+            return
+        try:
+            voided = self._services.orders.void_sale(self._user, self.order.id, reason)
+        except (ForgeError, ValueError) as exc:
+            self._set_action_note(str(exc), error=True)
+            return
+        callback = self._on_void
+        self.result = "voided"
+        self.close()
+        if callable(callback):
+            callback(voided)
+
     def on_save(self) -> object:
         return None
 
@@ -193,6 +331,9 @@ class SalesPage(BasePage):
         self._type_var = tk.StringVar(value="All types")
         self._search_var = tk.StringVar()
         self._summary_var = tk.StringVar(value="")
+        self._footer_var = tk.StringVar(
+            value="Select a sale and choose View Sale Details to inspect, reprint, reopen or void it."
+        )
 
         head = ttk.Frame(self, style="App.TFrame")
         head.pack(fill="x", padx=16, pady=(12, 8))
@@ -201,7 +342,7 @@ class SalesPage(BasePage):
         ttk.Label(titles, text="Sales", style="PageTitle.TLabel").pack(anchor="w")
         ttk.Label(
             titles,
-            text="Completed invoices. Completed sales are never edited or deleted; corrections belong to a future reversal workflow.",
+            text="Completed invoices. Reopen or void a sale from its details — stock, cash and udhaar are reversed and every correction is audited.",
             style="PageSub.TLabel",
         ).pack(anchor="w", pady=(1, 0))
 
@@ -302,7 +443,7 @@ class SalesPage(BasePage):
         footer.pack(fill="x")
         ttk.Label(
             footer,
-            text="Select a sale and choose View Sale Details to inspect its items and payments.",
+            textvariable=self._footer_var,
             style="CardText.TLabel",
         ).pack(side="left")
         ttk.Button(
@@ -391,4 +532,25 @@ class SalesPage(BasePage):
         order = self._orders.get(int(selection[0]))
         if order is None:
             return
-        SalesDetailDialog.show(self, order=order, symbol=self.symbol)
+        SalesDetailDialog.show(
+            self,
+            order=order,
+            symbol=self.symbol,
+            services=self.services,
+            user=self.user,
+            on_reopen=self._reopen_in_pos,
+            on_void=self._after_void,
+            on_settings=self._open_print_settings,
+        )
+
+    def _reopen_in_pos(self, order_id: int) -> None:
+        self.shell.open_page("pos", edit_order_id=order_id)
+
+    def _after_void(self, voided: Order) -> None:
+        self._load()
+        self._footer_var.set(
+            f"Sale {voided.display_ref} voided. Stock, cash and udhaar were reversed; the invoice stays in history as voided."
+        )
+
+    def _open_print_settings(self) -> None:
+        self.shell.open_page("settings")

@@ -22,7 +22,8 @@ from forgepos.modules.products import Product
 from forgepos.ui.pages.base import BasePage
 from forgepos.ui.pages.common import parse_money, parse_optional_money
 from forgepos.ui.theme import COLORS, ui_font
-from forgepos.ui.widgets import ModalDialog
+from forgepos.ui.widgets import ModalDialog, ReceiptDialog
+from forgepos.ui.widgets.receipt_dialog import outcome_summary
 
 SEARCH_PLACEHOLDER = "Search product name or code..."
 ALL_CATEGORIES = "All categories"
@@ -1300,4 +1301,16 @@ class POSPage(BasePage):
             lines.append(f"Change given: {self.money(change)}")
         if paid.due_paisa:
             lines.append(f"Credit added to customer account: {self.money(paid.due_paisa)}")
-        messagebox.showinfo("ForgePOS — Sale Complete", "\n".join(lines), parent=self)
+        result = ReceiptDialog.show(
+            self,
+            order=paid,
+            services=self.services,
+            user=self.user,
+            summary_lines=lines,
+            is_reprint=False,
+        )
+        if result == "settings":
+            self.shell.open_page("settings")
+            return
+        if result is not None:
+            self._set_cart_status(outcome_summary(result), ok=not result.has_failures)

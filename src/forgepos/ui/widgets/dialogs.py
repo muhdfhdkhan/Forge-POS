@@ -157,7 +157,7 @@ class ModalDialog(tk.Toplevel):
         self._first_focus = widget
 
     def set_error(self, message: str) -> None:
-        if self.winfo_exists():
+        if self.winfo_exists() and hasattr(self, "_error_label"):
             self._error_label.configure(text=message)
 
     def submit(self) -> None:
@@ -193,3 +193,50 @@ class ModalDialog(tk.Toplevel):
         except tk.TclError:
             pass
         return dialog.result
+
+
+class ReasonDialog(ModalDialog):
+    """Ask for a short required reason (cancel, reopen, void, adjustments)."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        title: str,
+        subtitle: str | None = None,
+        label: str = "Reason",
+        save_text: str = "Confirm",
+        cancel_text: str | None = "Cancel",
+        max_length: int = 200,
+        required: bool = True,
+    ) -> None:
+        self._label = label
+        self._max_length = max_length
+        self._required = required
+        self.reason_var = tk.StringVar()
+        super().__init__(
+            parent,
+            title,
+            width=480,
+            save_text=save_text,
+            cancel_text=cancel_text,
+            subtitle=subtitle,
+        )
+
+    def build(self, body: ttk.Frame) -> None:
+        body.columnconfigure(0, weight=1)
+        ttk.Label(body, text=self._label, style="Field.TLabel").grid(
+            row=0, column=0, sticky="w", pady=(0, 3)
+        )
+        entry = ttk.Entry(body, textvariable=self.reason_var, style="Form.TEntry")
+        entry.grid(row=1, column=0, sticky="ew")
+        entry.bind("<Return>", lambda _event: self.submit())
+        self.focus_first(entry)
+
+    def on_save(self) -> object:
+        reason = " ".join(self.reason_var.get().split())
+        if self._required and not reason:
+            raise ForgeError("Enter a reason to continue.")
+        if len(reason) > self._max_length:
+            raise ForgeError(f"Keep the reason under {self._max_length} characters.")
+        return reason
