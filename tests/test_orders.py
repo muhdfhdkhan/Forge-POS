@@ -890,3 +890,98 @@ def test_dashboard_stats_come_from_recorded_transactions(pos: Pos) -> None:
     assert stats["open_orders"] == 1
     assert stats["open_takeaway"] == 1
     assert pos.orders.get_order(pending.id).status == "open"
+
+
+# ------------------------------------------------------------- made to order
+def test_made_to_order_product_skips_stock_checks_deduction_and_restore(pos: Pos) -> None:
+    fresh = pos.catalog.create_product(
+        pos.admin,
+        sku="MTO-001",
+        name="Fresh Pizza",
+        price_paisa=120000,
+        category_id=pos.burger.category_id,
+        stock_quantity=9,
+        made_to_order=True,
+    )
+    assert fresh.stock_quantity == 0
+    assert fresh.in_stock is True
+
+    order = pos.save_takeaway(CartItemInput(fresh.id, 3))
+    assert order.total_paisa == 360000
+    assert order.items[0].quantity == 3
+    # Stock alert count ignores the made-to-order product (the tracked pizza is still out).
+    stats = pos.orders.dashboard_stats()
+    assert stats["out_of_stock"] == 1
+
+    paid = pos.orders.checkout(pos.admin, order.id, [PaymentInput("cash", 360000)])
+    assert paid.status == "completed"
+    assert pos.stock(fresh.id) == 0
+    assert pos.rows("SELECT * FROM inventory_movements WHERE product_id = ?", (fresh.id,)) == []
+
+    voided = pos.orders.void_sale(pos.admin, paid.id, "Kitchen closed")
+    assert voided.status == "cancelled"
+    assert pos.stock(fresh.id) == 0
+    assert pos.rows("SELECT * FROM inventory_movements WHERE product_id = ?", (fresh.id,)) == []
+
+
+# --------------------------------------------------------- checkout customer
+def test_checkout_can_assign_customer_for_udhaar_sale(pos: Pos) -> None:
+    ali = pos.customers.create_customer(
+        pos.admin, name="Ali Khan", phone="0300-1234567", address="House 12"
+    )
+    order = pos.save_takeaway(CartItemInput(pos.burger.id, 1))
+    assert order.customer_id is None
+
+    paid = pos.orders.checkout(
+        pos.admin,
+        order.id,
+        [PaymentInput("credit", order.total_paisa)],
+        customer_id=ali.id,
+    )
+    assert paid.status == "completed"
+    assert paid.customer_id == ali.id
+    assert paid.customer_name == "Ali Khan"
+    assert paid.customer_phone == "0300-1234567"
+    assert paid.due_paisa == 50000
+    assert paid.payment_summary == "Credit (Udhaar) 500.00"
+    assert pos.customer_balance(ali.id) == 50000
+    ledger = pos.rows("SELECT * FROM customer_ledger WHERE customer_id = ?", (ali.id,))
+    assert len(ledger) == 1
+    assert ledger[0]["entry_type"] == "credit_sale"
+    assert ledger[0]["amount_paisa"] == 50000
+
+
+def test_checkout_customer_override_rejects_invalid_or_inactive_customer(pos: Pos) -> None:
+    order = pos.save_takeaway(CartItemInput(pos.burger.id, 1))
+    with pytest.raises(ForgeError, match="Walk-in Customer cannot have credit"):
+        pos.orders.checkout(
+            pos.admin,
+            order.id,
+            [PaymentInput("credit", order.total_paisa)],
+            customer_id=1,
+        )
+    with pytest.raises(ForgeError, match="Select a registered customer"):
+        pos.orders.checkout(
+            pos.admin,
+            order.id,
+            [PaymentInput("credit", order.total_paisa)],
+            customer_id=999,
+        )
+
+    inactive = pos.customers.create_customer(
+        pos.admin, name="Old Customer", phone="0300-0000000"
+    )
+    with closing(pos.db.connect()) as conn:
+        with conn:
+            conn.execute("UPDATE customers SET is_active = 0 WHERE id = ?", (inactive.id,))
+    with pytest.raises(ForgeError, match="inactive"):
+        pos.orders.checkout(
+            pos.admin,
+            order.id,
+            [PaymentInput("credit", order.total_paisa)],
+            customer_id=inactive.id,
+        )
+    # Failed overrides leave the order open and untouched.
+    still_open = pos.orders.get_order(order.id)
+    assert still_open.status == "open"
+    assert still_open.customer_id is None

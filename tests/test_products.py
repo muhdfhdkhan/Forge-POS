@@ -284,3 +284,69 @@ def test_unknown_entities_raise_clear_errors(catalog: ProductService, admin) -> 
         catalog.update_category(admin, 999, name="Missing")
     with pytest.raises(ForgeError, match="Category not found"):
         catalog.delete_category(admin, 999)
+
+
+# ------------------------------------------------------------- made to order
+def test_made_to_order_product_has_no_stock_and_no_opening_movement(
+    catalog: ProductService, admin, db: Database
+) -> None:
+    pizza = make_product(
+        catalog,
+        admin,
+        sku="PIZ-001",
+        name="Fresh Pizza",
+        price_paisa=120000,
+        stock_quantity=25,
+        made_to_order=True,
+    )
+    assert pizza.made_to_order is True
+    assert pizza.stock_quantity == 0
+    assert pizza.in_stock is True
+    assert pizza.stock_label == "Made to order"
+    assert movements(db, pizza.id) == []
+    assert pizza.id in [p.id for p in catalog.list_products(in_stock_only=True)]
+
+
+def test_switching_product_to_made_to_order_clears_stock_with_adjustment(
+    catalog: ProductService, admin, db: Database, audit_actions
+) -> None:
+    burger = make_product(catalog, admin, stock_quantity=10)
+    updated = catalog.update_product(
+        admin,
+        burger.id,
+        sku=burger.sku,
+        name=burger.name,
+        price_paisa=burger.price_paisa,
+        stock_quantity=7,
+        made_to_order=True,
+    )
+    assert updated.made_to_order is True
+    assert updated.stock_quantity == 0
+    rows = movements(db, burger.id)
+    assert rows[-1]["change_qty"] == -10
+    assert rows[-1]["quantity_after"] == 0
+    assert "made to order" in rows[-1]["note"].lower()
+    assert "product.updated" in audit_actions()
+
+    # Stock input is ignored while made to order; toggling back allows stock again.
+    still_made = catalog.update_product(
+        admin,
+        burger.id,
+        sku=burger.sku,
+        name=burger.name,
+        price_paisa=burger.price_paisa,
+        stock_quantity=7,
+        made_to_order=True,
+    )
+    assert still_made.stock_quantity == 0
+    restocked = catalog.update_product(
+        admin,
+        burger.id,
+        sku=burger.sku,
+        name=burger.name,
+        price_paisa=burger.price_paisa,
+        stock_quantity=4,
+        made_to_order=False,
+    )
+    assert restocked.made_to_order is False
+    assert restocked.stock_quantity == 4

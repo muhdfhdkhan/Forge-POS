@@ -1986,7 +1986,7 @@ class ReportService:
     ) -> ReportResult:
         require_permission(actor, "reports.view")
         limit = _threshold(threshold)
-        clauses = ["1 = 1"]
+        clauses = ["p.made_to_order = 0"]
         params: list[object] = []
         extra: list[tuple[str, str]] = [("Low stock at or below", str(limit))]
         if not _flag(include_inactive):
@@ -2169,7 +2169,7 @@ class ReportService:
     ) -> ReportResult:
         require_permission(actor, "reports.view")
         limit = _threshold(threshold)
-        clauses = ["p.is_active = 1", "p.stock_quantity <= ?"]
+        clauses = ["p.is_active = 1", "p.made_to_order = 0", "p.stock_quantity <= ?"]
         params: list[object] = [limit]
         extra: list[tuple[str, str]] = [("Threshold", str(limit))]
         if category_id not in (None, "", 0, "0"):

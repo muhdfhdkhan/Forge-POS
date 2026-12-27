@@ -419,13 +419,19 @@ class PurchaseService:
                 except (TypeError, ValueError) as exc:
                     raise ForgeError("Select a valid product for the purchase line.") from exc
                 product = conn.execute(
-                    "SELECT id, name, is_active FROM products WHERE id = ?", (product_id,)
+                    "SELECT id, name, is_active, made_to_order FROM products WHERE id = ?",
+                    (product_id,),
                 ).fetchone()
                 if product is None:
                     raise ForgeError("Select a valid product for the purchase line.")
                 if not product["is_active"]:
                     raise ForgeError(
                         f"{product['name']} is inactive. Reactivate it before buying stock for it."
+                    )
+                if product["made_to_order"]:
+                    raise ForgeError(
+                        f"{product['name']} is made to order and does not track stock. "
+                        "Use a custom line or a stock product instead."
                     )
                 if not description:
                     description = str(product["name"])
@@ -636,12 +642,19 @@ class PurchaseService:
                 products: dict[int, Row] = {}
                 for pid, quantity in needed.items():
                     product = conn.execute(
-                        "SELECT id, name, stock_quantity FROM products WHERE id = ?", (pid,)
+                        """
+                        SELECT id, name, stock_quantity, made_to_order
+                        FROM products WHERE id = ?
+                        """,
+                        (pid,),
                     ).fetchone()
                     if product is None:
                         raise ForgeError(
                             "A product on this purchase no longer exists, so stock cannot be reversed."
                         )
+                    if product["made_to_order"]:
+                        # Stock was never added for a made-to-order product.
+                        continue
                     if int(product["stock_quantity"]) < quantity:
                         raise ForgeError(
                             f"Not enough stock to void this purchase: {product['name']} has "
@@ -649,8 +662,8 @@ class PurchaseService:
                         )
                     products[pid] = product
 
-                for pid, quantity in needed.items():
-                    product = products[pid]
+                for pid, product in products.items():
+                    quantity = needed[pid]
                     after = int(product["stock_quantity"]) - quantity
                     conn.execute(
                         """

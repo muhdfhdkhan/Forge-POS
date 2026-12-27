@@ -54,11 +54,14 @@ def test_initialize_creates_expected_schema_and_is_idempotent(tmp_path: Path) ->
             "001_create_auth_tables.sql",
             "002_operations.sql",
             "003_operations_expansion.sql",
+            "004_made_to_order.sql",
         ]
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(purchases)")}
         assert {"supplier_id", "paid_from", "posted_at", "void_reason"} <= columns
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
         assert "advance_balance_paisa" in columns
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(products)")}
+        assert "made_to_order" in columns
 
 
 def test_operations_migration_seeds_roles_settings_customers_and_tables(db: Database) -> None:

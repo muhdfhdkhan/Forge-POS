@@ -92,6 +92,7 @@ class ProductDialog(ModalDialog):
         self.stock_var = tk.StringVar(value=str(product.stock_quantity) if product else "0")
         self.desc_var = tk.StringVar(value=product.description if product else "")
         self.active_var = tk.BooleanVar(value=product.is_active if product else True)
+        self.made_to_order_var = tk.BooleanVar(value=product.made_to_order if product else False)
 
         self._category_map: dict[str, int | None] = {NO_CATEGORY_LABEL: None}
         selected_label = NO_CATEGORY_LABEL
@@ -110,7 +111,8 @@ class ProductDialog(ModalDialog):
             save_text="Save Product",
             subtitle=(
                 "Enter the selling price in rupees (for example 550 or 550.50). "
-                "Stock changes are recorded in the inventory ledger."
+                "Stock changes are recorded in the inventory ledger; made-to-order "
+                "products (for example pizzas) do not track stock."
             ),
         )
 
@@ -147,6 +149,7 @@ class ProductDialog(ModalDialog):
 
         label("Stock quantity", 4, 0)
         stock_entry = entry(self.stock_var, 5, 0)
+        self._stock_entry = stock_entry
         label("Description (optional)", 4, 1)
         desc_entry = entry(self.desc_var, 5, 1)
 
@@ -156,20 +159,40 @@ class ProductDialog(ModalDialog):
             variable=self.active_var,
             style="Form.TCheckbutton",
         ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        ttk.Checkbutton(
+            body,
+            text="Made to order (no stock tracking — for example pizzas)",
+            variable=self.made_to_order_var,
+            style="Form.TCheckbutton",
+            command=self._sync_stock_state,
+        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=(2, 0))
+        self._sync_stock_state()
 
         for widget in (sku_entry, name_entry, price_entry, stock_entry, desc_entry):
             widget.bind("<Return>", lambda _event: self.submit())
         self.focus_first(sku_entry)
 
+    def _sync_stock_state(self) -> None:
+        made_to_order = self.made_to_order_var.get()
+        if made_to_order:
+            self.stock_var.set("0")
+            self._stock_entry.configure(state="disabled")
+        else:
+            self._stock_entry.configure(state="normal")
+
     def on_save(self) -> object:
         price = parse_money(self.price_var.get(), "price")
-        stock_text = self.stock_var.get().strip() or "0"
-        try:
-            stock = int(stock_text)
-        except ValueError as exc:
-            raise ForgeError("Stock quantity must be a whole number of 0 or more.") from exc
-        if stock < 0:
-            raise ForgeError("Stock quantity must be a whole number of 0 or more.")
+        made_to_order = self.made_to_order_var.get()
+        if made_to_order:
+            stock = 0
+        else:
+            stock_text = self.stock_var.get().strip() or "0"
+            try:
+                stock = int(stock_text)
+            except ValueError as exc:
+                raise ForgeError("Stock quantity must be a whole number of 0 or more.") from exc
+            if stock < 0:
+                raise ForgeError("Stock quantity must be a whole number of 0 or more.")
         category_id = self._category_map.get(self.category_var.get())
         values = {
             "sku": self.sku_var.get(),
@@ -179,6 +202,7 @@ class ProductDialog(ModalDialog):
             "stock_quantity": stock,
             "description": self.desc_var.get(),
             "is_active": self.active_var.get(),
+            "made_to_order": made_to_order,
         }
         if self._product is None:
             return self._services.catalog.create_product(self._user, **values)
@@ -201,7 +225,7 @@ class ProductsPage(BasePage):
         ttk.Label(titles, text="Products & Categories", style="PageTitle.TLabel").pack(anchor="w")
         ttk.Label(
             titles,
-            text="Menu items, prices and stock levels. Selling on the POS screen deducts stock automatically.",
+            text="Menu items, prices and stock levels. Selling on the POS screen deducts stock automatically; made-to-order products skip stock tracking.",
             style="PageSub.TLabel",
         ).pack(anchor="w", pady=(1, 0))
 
@@ -281,7 +305,7 @@ class ProductsPage(BasePage):
                 "stock": "Stock",
                 "status": "Status",
             },
-            {"sku": 95, "name": 230, "category": 130, "price": 100, "stock": 60, "status": 95},
+            {"sku": 95, "name": 220, "category": 125, "price": 95, "stock": 90, "status": 105},
             anchors={"price": "e", "stock": "e"},
             stretch={"name": True},
             height=14,
@@ -421,6 +445,8 @@ class ProductsPage(BasePage):
         for index, product in enumerate(products):
             if not product.is_active:
                 status, extra = "Inactive", ("muted",)
+            elif product.made_to_order:
+                status, extra = "Made to order", ()
             elif product.stock_quantity <= 0:
                 status, extra = "Out of stock", ("out",)
             else:
@@ -435,7 +461,7 @@ class ProductsPage(BasePage):
                     product.name,
                     product.category_name or "—",
                     self.money(product.price_paisa),
-                    product.stock_quantity,
+                    "—" if product.made_to_order else product.stock_quantity,
                     status,
                 ),
                 tags=tags,

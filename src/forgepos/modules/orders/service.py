@@ -456,7 +456,8 @@ class OrderService:
             )
             out_of_stock = int(
                 conn.execute(
-                    "SELECT COUNT(*) FROM products WHERE is_active = 1 AND stock_quantity <= 0"
+                    "SELECT COUNT(*) FROM products "
+                    "WHERE is_active = 1 AND made_to_order = 0 AND stock_quantity <= 0"
                 ).fetchone()[0]
             )
             active_customers = int(
@@ -650,6 +651,8 @@ class OrderService:
                 for (pid, _note), quantity in merged.items():
                     required_by_product[pid] = required_by_product.get(pid, 0) + quantity
                 for pid, required in required_by_product.items():
+                    if product_rows[pid]["made_to_order"]:
+                        continue
                     available = int(product_rows[pid]["stock_quantity"])
                     if required > available:
                         raise ForgeError(
@@ -776,8 +779,20 @@ class OrderService:
                 )
         return self.get_order(saved_id)
 
-    def checkout(self, actor: object, order_id: int, payments: list[PaymentInput]) -> Order:
-        """Complete a sale atomically: stock, payments, cash drawer, credit and invoice."""
+    def checkout(
+        self,
+        actor: object,
+        order_id: int,
+        payments: list[PaymentInput],
+        *,
+        customer_id: int | None = None,
+    ) -> Order:
+        """Complete a sale atomically: stock, payments, cash drawer, credit and invoice.
+
+        ``customer_id`` optionally sets or replaces the customer on the order at
+        payment time (used when a credit/udhaar sale picks the customer in the
+        checkout popup instead of on the POS screen).
+        """
         require_permission(actor, "pos.use")
         actor_id, actor_name = _actor_fields(actor)
         if actor_id is None:
@@ -831,7 +846,9 @@ class OrderService:
                 order_no = str(row["order_no"] or f"ORD-{int(row['id']):05d}")
                 invoice_no = f"INV-{order_id:05d}"
                 total = int(row["total_paisa"])
-                customer_id = int(row["customer_id"]) if row["customer_id"] is not None else None
+                effective_customer_id = (
+                    int(row["customer_id"]) if row["customer_id"] is not None else None
+                )
                 symbol = self._settings.get("currency_symbol") or "Rs."
 
                 if total > 0 and not normalised:
@@ -843,19 +860,60 @@ class OrderService:
                         f"Entered: {format_money(payment_total, symbol)}."
                     )
 
+                customer_row: Row | None = None
+                if customer_id is not None:
+                    try:
+                        override_id = int(customer_id)
+                    except (TypeError, ValueError) as exc:
+                        raise ForgeError("Select a valid customer.") from exc
+                    customer_row = conn.execute(
+                        "SELECT * FROM customers WHERE id = ?", (override_id,)
+                    ).fetchone()
+                    if (
+                        customer_row is None
+                        or customer_row["is_default"]
+                        or override_id == WALK_IN_ID
+                    ):
+                        raise ForgeError(
+                            "Select a registered customer. The Walk-in Customer cannot have credit (udhaar)."
+                        )
+                    if not customer_row["is_active"]:
+                        raise ForgeError(
+                            "That customer account is inactive, so credit cannot be given."
+                        )
+                    effective_customer_id = override_id
+                    conn.execute(
+                        """
+                        UPDATE orders
+                        SET customer_id = ?, customer_name = ?, customer_phone = ?,
+                            updated_at = datetime('now', 'localtime')
+                        WHERE id = ?
+                        """,
+                        (
+                            override_id,
+                            str(customer_row["name"]),
+                            str(customer_row["phone"]),
+                            order_id,
+                        ),
+                    )
+
                 credit_total = sum(
                     int(p["amount"]) for p in normalised if p["method"] == "credit"  # type: ignore[arg-type]
                 )
-                customer_row: Row | None = None
                 if credit_total > 0:
-                    if customer_id is None:
+                    if effective_customer_id is None:
                         raise ForgeError(
                             "Credit sales need a registered customer. Select or add a customer instead of Walk-in Customer."
                         )
-                    customer_row = conn.execute(
-                        "SELECT * FROM customers WHERE id = ?", (customer_id,)
-                    ).fetchone()
-                    if customer_row is None or customer_row["is_default"] or customer_id == WALK_IN_ID:
+                    if customer_row is None or int(customer_row["id"]) != effective_customer_id:
+                        customer_row = conn.execute(
+                            "SELECT * FROM customers WHERE id = ?", (effective_customer_id,)
+                        ).fetchone()
+                    if (
+                        customer_row is None
+                        or customer_row["is_default"]
+                        or effective_customer_id == WALK_IN_ID
+                    ):
                         raise ForgeError(
                             "Credit sales need a registered customer. Select or add a customer instead of Walk-in Customer."
                         )
@@ -877,12 +935,18 @@ class OrderService:
                 product_stock: dict[int, int] = {}
                 for pid, quantity in required.items():
                     product = conn.execute(
-                        "SELECT name, stock_quantity, is_active FROM products WHERE id = ?", (pid,)
+                        """
+                        SELECT name, stock_quantity, is_active, made_to_order
+                        FROM products WHERE id = ?
+                        """,
+                        (pid,),
                     ).fetchone()
                     if product is None or not product["is_active"]:
                         raise ForgeError(
                             f"One of the products on this order is no longer available (item #{pid})."
                         )
+                    if product["made_to_order"]:
+                        continue
                     if quantity > int(product["stock_quantity"]):
                         raise ForgeError(
                             f"Not enough stock for {product['name']}. Available: {product['stock_quantity']}, "
@@ -890,8 +954,9 @@ class OrderService:
                         )
                     product_stock[pid] = int(product["stock_quantity"])
 
-                for pid, quantity in required.items():
-                    after = product_stock[pid] - quantity
+                for pid, stock_before in product_stock.items():
+                    quantity = required[pid]
+                    after = stock_before - quantity
                     conn.execute(
                         """
                         UPDATE products
@@ -919,7 +984,7 @@ class OrderService:
                         SET balance_paisa = ?, updated_at = datetime('now', 'localtime')
                         WHERE id = ?
                         """,
-                        (new_balance, customer_id),
+                        (new_balance, effective_customer_id),
                     )
                     conn.execute(
                         """
@@ -929,7 +994,7 @@ class OrderService:
                         VALUES (?, 'credit_sale', ?, ?, 'order', ?, ?, ?)
                         """,
                         (
-                            customer_id,
+                            effective_customer_id,
                             credit_total,
                             new_balance,
                             order_id,
@@ -1069,12 +1134,16 @@ class OrderService:
                     pid = int(item["product_id"])
                     quantity = int(item["quantity"])
                     product = conn.execute(
-                        "SELECT name, stock_quantity FROM products WHERE id = ?", (pid,)
+                        "SELECT name, stock_quantity, made_to_order FROM products WHERE id = ?",
+                        (pid,),
                     ).fetchone()
                     if product is None:
                         raise ForgeError(
                             "A product on this sale no longer exists, so its stock cannot be restored."
                         )
+                    if product["made_to_order"]:
+                        # Made-to-order products never deducted stock, so nothing to restore.
+                        continue
                     after = int(product["stock_quantity"]) + quantity
                     conn.execute(
                         """

@@ -5,6 +5,8 @@ Rules:
 - Prices are integer paisa; stock is a whole number that may not go negative.
 - Stock changes are always written to ``inventory_movements`` as a ledger so
   the stock figure can always be traced back to recorded changes.
+- Made-to-order products (for example pizzas) do not track stock: their stock
+  quantity is always zero and is skipped by sales, purchases and stock reports.
 """
 
 from __future__ import annotations
@@ -54,12 +56,21 @@ class Product:
     price_paisa: int
     stock_quantity: int
     is_active: bool
+    made_to_order: bool
     created_at: str
     updated_at: str
 
     @property
     def in_stock(self) -> bool:
-        return self.stock_quantity > 0
+        return self.made_to_order or self.stock_quantity > 0
+
+    @property
+    def stock_label(self) -> str:
+        if self.made_to_order:
+            return "Made to order"
+        if self.stock_quantity <= 0:
+            return "Out of stock"
+        return f"Stock {self.stock_quantity}"
 
     @classmethod
     def from_row(cls, row: Row) -> "Product":
@@ -74,6 +85,7 @@ class Product:
             price_paisa=int(row["price_paisa"]),
             stock_quantity=int(row["stock_quantity"]),
             is_active=bool(row["is_active"]),
+            made_to_order=bool(row["made_to_order"]) if "made_to_order" in keys else False,
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
         )
@@ -277,7 +289,7 @@ class ProductService:
         if not include_inactive:
             sql += " AND p.is_active = 1"
         if in_stock_only:
-            sql += " AND p.stock_quantity > 0"
+            sql += " AND (p.made_to_order = 1 OR p.stock_quantity > 0)"
         if category_id is not None:
             sql += " AND p.category_id = ?"
             params.append(category_id)
@@ -331,6 +343,7 @@ class ProductService:
         stock_quantity: object = 0,
         description: str = "",
         is_active: bool = True,
+        made_to_order: bool = False,
     ) -> Product:
         require_permission(actor, "products.manage")
         sku = _clean_text(sku)
@@ -340,7 +353,8 @@ class ProductService:
         if not name:
             raise ForgeError("Product name is required.")
         price = self._clean_price(price_paisa)
-        stock = _clean_stock(stock_quantity)
+        made_to_order = bool(made_to_order)
+        stock = 0 if made_to_order else _clean_stock(stock_quantity)
         description = _clean_text(description)
         actor_id, actor_name = _actor_fields(actor)
 
@@ -358,10 +372,19 @@ class ProductService:
                         """
                         INSERT INTO products
                             (sku, name, description, category_id, price_paisa,
-                             stock_quantity, is_active)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                             stock_quantity, is_active, made_to_order)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (sku, name, description, category, price, stock, 1 if is_active else 0),
+                        (
+                            sku,
+                            name,
+                            description,
+                            category,
+                            price,
+                            stock,
+                            1 if is_active else 0,
+                            1 if made_to_order else 0,
+                        ),
                     )
                 except sqlite3.IntegrityError as exc:
                     raise ForgeError("A product with that SKU / code already exists.") from exc
@@ -382,7 +405,10 @@ class ProductService:
                     username=actor_name,
                     entity_type="product",
                     entity_id=product_id,
-                    detail=f"sku={sku}, price={format_amount(price)}, stock={stock}",
+                    detail=(
+                        f"sku={sku}, price={format_amount(price)}, stock={stock}"
+                        + (", made_to_order=1" if made_to_order else "")
+                    ),
                     conn=conn,
                 )
         return self.get_product(product_id)
@@ -399,6 +425,7 @@ class ProductService:
         stock_quantity: object | None = None,
         description: str = "",
         is_active: bool = True,
+        made_to_order: bool = False,
     ) -> Product:
         require_permission(actor, "products.manage")
         sku = _clean_text(sku)
@@ -408,6 +435,7 @@ class ProductService:
         if not name:
             raise ForgeError("Product name is required.")
         price = self._clean_price(price_paisa)
+        made_to_order = bool(made_to_order)
         description = _clean_text(description)
         actor_id, actor_name = _actor_fields(actor)
 
@@ -428,14 +456,19 @@ class ProductService:
                     raise ForgeError("A product with that SKU / code already exists.")
 
                 old_stock = int(existing["stock_quantity"])
-                new_stock = old_stock if stock_quantity is None else _clean_stock(stock_quantity)
+                if made_to_order:
+                    new_stock = 0
+                elif stock_quantity is None:
+                    new_stock = old_stock
+                else:
+                    new_stock = _clean_stock(stock_quantity)
                 try:
                     conn.execute(
                         """
                         UPDATE products
                         SET sku = ?, name = ?, description = ?, category_id = ?,
                             price_paisa = ?, stock_quantity = ?, is_active = ?,
-                            updated_at = datetime('now', 'localtime')
+                            made_to_order = ?, updated_at = datetime('now', 'localtime')
                         WHERE id = ?
                         """,
                         (
@@ -446,6 +479,7 @@ class ProductService:
                             price,
                             new_stock,
                             1 if is_active else 0,
+                            1 if made_to_order else 0,
                             product_id,
                         ),
                     )
@@ -454,6 +488,11 @@ class ProductService:
 
                 delta = new_stock - old_stock
                 if delta != 0:
+                    note = f"Stock adjusted from {old_stock} to {new_stock}"
+                    if made_to_order:
+                        note = (
+                            f"Stock cleared ({old_stock} to 0): product is made to order"
+                        )
                     conn.execute(
                         """
                         INSERT INTO inventory_movements
@@ -466,7 +505,7 @@ class ProductService:
                             delta,
                             new_stock,
                             product_id,
-                            f"Stock adjusted from {old_stock} to {new_stock}",
+                            note,
                             actor_id,
                         ),
                     )
@@ -477,6 +516,8 @@ class ProductService:
                     details.append(f"old_price={format_amount(int(existing['price_paisa']))}")
                 if bool(existing["is_active"]) != bool(is_active):
                     details.append(f"active={int(is_active)}")
+                if bool(existing["made_to_order"]) != made_to_order:
+                    details.append(f"made_to_order={int(made_to_order)}")
                 self._audit.log(
                     "product.updated",
                     user_id=actor_id,
