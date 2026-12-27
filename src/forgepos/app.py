@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from forgepos import APP_NAME
+from forgepos.config import paths
 from forgepos.core.audit import AuditRepository
 from forgepos.core.database import Database
 from forgepos.modules.auth import AuthService, User
@@ -79,9 +80,20 @@ class ForgePOSApp:
         self.root = tk.Tk()
         self.root.configure(bg=COLORS["bg"])
         apply_theme(self.root)
+        self._apply_window_icon()
 
         self._view: tk.Widget | None = None
         self._show_start()
+
+    def _apply_window_icon(self) -> None:
+        """Use the ForgePOS icon on the main window and every dialog."""
+        icon = paths.assets_dir() / "icons" / "forgepos.ico"
+        if not icon.exists():
+            return
+        try:
+            self.root.iconbitmap(default=str(icon))
+        except tk.TclError:
+            pass
 
     # --------------------------------------------------------------- services
     def _build_services(self, db: Database) -> AppServices:
