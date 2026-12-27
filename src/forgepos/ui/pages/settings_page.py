@@ -147,7 +147,7 @@ class SettingsPage(BasePage):
         ttk.Button(
             logo_box, text="Browse…", style="SmallGhost.TButton", command=self._browse_logo, cursor="hand2"
         ).pack(side="left", padx=(6, 0))
-        add("Logo file", logo_box, hint="Optional PNG/JPG image shown on printed receipts.")
+        add("Logo file", logo_box, hint="Optional PNG/JPG image saved with your restaurant profile.")
 
     def _build_receipt(self, column: ttk.Frame) -> None:
         receipt = self.card(column, padding=(12, 10))
