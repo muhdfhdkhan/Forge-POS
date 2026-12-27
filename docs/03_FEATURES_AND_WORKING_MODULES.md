@@ -1,6 +1,14 @@
 # ForgePOS — Complete Features & Working Modules
 This document describes what each module does, how a user operates it, its business rules, and how modules connect.
 
+> **Status — v1.0.0:** This is the module design reference; the shipped release implements
+> it with a few as-built differences: navigation is a top horizontal bar (Dashboard, POS,
+> Orders, Sales, Products, Purchases, Customers, Udhaar, Reports, Register, Users & Roles,
+> Settings), the logo file is stored in settings only, and printing sends raw ESC/POS to
+> the configured Windows printer with preview mode when no printer is set. See the
+> [README](../README.md) for the as-built feature list, demo video, build and installer
+> instructions.
+
 ## 1. Application shell and navigation
 
 ### Layout

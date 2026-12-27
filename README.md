@@ -5,14 +5,73 @@
 ForgePOS is a local-first Windows desktop application for small and medium fast-food
 restaurants offering **Takeaway**, **Delivery** and **Dine-in**. It is built with
 Python, Tkinter/ttk and SQLite, and is designed to feel like familiar, dependable
-Windows business software.
+Windows business software. Everything runs offline on one computer — no server, no
+internet connection and no cloud account are required.
 
-> **Current milestone — v0.1.0 · Core POS & Management Workspace**
-> This build contains the SQLite foundation, secure authentication and role-based
-> permissions, and a full offline workspace: dashboard, POS order entry and checkout,
-> open-order management, sales history, products & categories, customers, register
-> shifts, users & roles, and restaurant settings. Printing, reports, purchasing,
-> inventory operations, expenses, backups and activation are still scaffolded.
+> **Current release — v1.0.0**
+> Complete offline restaurant workspace: POS order entry and checkout, printing
+> (customer receipts, kitchen slips, purchase vouchers, reports), open orders, sales
+> history with reopen/void, products & categories, suppliers, purchases, stock,
+> expenses, customers, customer udhaar and employee advances, 20 reports with
+> CSV/PDF/Excel export, register shifts, users & roles, settings, scheduled backups /
+> restore / software reset, and machine-bound activation with e-mailed OTP.
+> Ships with a Windows installer and a portable zip.
+
+---
+
+## Demo video
+
+[![Watch the ForgePOS product demo](docs/demo/forgepos-demo-poster.png)](docs/demo/forgepos-demo.mp4)
+
+▶ **[Watch the ForgePOS demo video](docs/demo/forgepos-demo.mp4)** — 89 seconds, 1280×720,
+recorded from the real application.
+
+The walkthrough covers: sign-in → dashboard → open orders → POS order entry and split
+payment → receipt / kitchen-slip print dialog → sales history with reopen / void →
+products → purchases, suppliers & expenses → customers → udhaar payment & employee
+advances → reports preview & export → register shifts → users & roles → settings,
+printing and backups → and the activation screen shown when the ForgePOS folder is
+copied to another computer (Send OTP → 6-digit code e-mailed to the owner → activated).
+
+---
+
+## Feature highlights
+
+- **POS & checkout** — product grid with search and category filter, Takeaway /
+  Delivery / Dine-in, table selection with occupied-table recall, customer picker,
+  discounts, hold / edit / recall orders, split payments (cash, card, bank transfer,
+  credit/udhaar), change calculation and print choice on every sale.
+- **Printing** — customer receipt, kitchen slip, purchase voucher, report print and
+  test page. Raw ESC/POS output spooled directly to Windows printers, 58 mm or 80 mm
+  layout, reprints marked `*** REPRINT ***`. With no printer selected the text is
+  shown as a preview and the job is logged; a printer failure never loses a sale.
+- **Purchases, suppliers, stock & expenses** — supplier directory, stock purchases
+  (linked products or free-text items) that raise stock in one transaction, purchase
+  voids that reverse stock, supplier payables, and business expense recording.
+- **Udhaar** — customer credit ledger (credit sales, payments, adjustments) and
+  employee advance ledger (advances, repayments, adjustments). Balances are derived
+  from ledger entries and never overwritten.
+- **Sales history & correction** — filter completed invoices, inspect items and
+  payments, reprint receipts/kitchen slips, **reopen** a sale back onto the POS for
+  editing, or **void** it with a mandatory reason. Reversal restores stock, refunds
+  cash, credits back udhaar, frees the table and keeps the invoice number.
+- **Reports** — 20 built-in reports across sales, payments, discounts, voids,
+  purchases, supplier balances, stock, low stock, stock movements, customer/employee
+  ledgers, expenses and register shifts. Preview on screen, print, or export to
+  **CSV, PDF or Excel**.
+- **Backups, restore & reset** — one-click backup, one or more daily scheduled backup
+  times, any folder on the computer (or the default data `backups` folder), retention
+  pruning, missed slots caught up on next launch, admin-only restore with pre-restore
+  safety backup and integrity checks, and a password-confirmed software reset.
+- **Activation & licensing** — a hidden install marker + hardware-bound signed record
+  are created silently on first run. If the program folder is copied to another
+  computer, ForgePOS asks for a one-time code e-mailed to the owner's Gmail address.
+  No complicated license server — just Send OTP → check the owner's inbox → enter the
+  6-digit code.
+- **Safety by design** — no default password, PBKDF2-HMAC-SHA256 hashed passwords,
+  5-attempt lockout, role permissions enforced in services (never just hidden in the
+  UI), integer-paisa money, transactional checkout and audit logging of critical
+  actions.
 
 ---
 
@@ -20,27 +79,370 @@ Windows business software.
 
 | Layer | Technology | Purpose |
 |---|---|---|
-| Language | Python 3.10+ | Main application |
+| Language | Python 3.10+ (tested on 3.12) | Application runtime |
 | Desktop GUI | Tkinter + ttk | Windows desktop interface |
-| UI styling | ttk themes (clam, custom styles) | Clean, traditional interface |
-| Database | SQLite | Local database, no server |
-| Database access | sqlite3 | Parameterised queries, migrations |
-| Architecture | Modular Python packages | Feature-based modules |
-| Money handling | Integer paisa (`decimal.Decimal` for tax) | Exact totals, no float drift |
-| Authentication | hashlib (PBKDF2-HMAC-SHA256) | Salted password hashing |
-| Image handling | Pillow | Planned: product images, restaurant logo |
-| Receipt printing | python-escpos | Planned: thermal customer & kitchen slips |
-| Reports | Matplotlib | Planned: sales charts and analytics |
-| PDF generation | ReportLab | Planned: printable reports and vouchers |
-| Excel export | OpenPyXL | Planned: sales and report exports |
-| Backup | shutil + SQLite backup API | Planned: automatic daily backups |
-| Activation | Machine fingerprint + signed license | Planned: restrict to authorised PCs |
-| Packaging | PyInstaller | Planned: Windows `.exe` |
-| Version control | Git + GitHub | Source management |
+| UI styling | ttk theme (clam) + custom styles | Compact traditional business UI |
+| Database | SQLite (WAL mode) | Local embedded database |
+| DB access | `sqlite3` + versioned SQL migrations | Parameterised queries, schema upgrades |
+| Money | Integer paisa (`decimal.Decimal` for tax) | Exact totals, no float drift |
+| Auth | `hashlib` PBKDF2-HMAC-SHA256 + HMAC signing | Passwords and signed activation files |
+| Receipt printing | Raw ESC/POS via Windows print spooler (`winspool.drv`) | Thermal receipts and kitchen slips |
+| PDF export | ReportLab | Printable report PDFs |
+| Excel export | OpenPyXL | Report `.xlsx` workbooks |
+| CSV export | `csv` (stdlib) | Report `.csv` files |
+| Backups | SQLite online backup API + `shutil` | Consistent live backups and restore |
+| Activation | Hardware fingerprint + Gmail SMTP (`smtplib`) | E-mailed OTP on copied installs |
+| Packaging | PyInstaller (onedir) + Inno Setup 6 | `.exe` folder, portable zip, installer |
+| Testing | pytest | 284 service and core tests |
+| Icons / demo tooling | Pillow (not required at runtime) | Brand icon and demo video frames |
 
-The current build runs on the Python standard library alone. Everything in
-`requirements.txt` beyond pytest is installed only when those upcoming modules are
-needed.
+Runtime exports use ReportLab and OpenPyXL lazily, so the app starts even before those
+packages are installed; install `requirements.txt` for full functionality and builds.
+
+---
+
+## Install on Windows
+
+### Option A — Windows installer
+
+Build artifacts are produced under `release/` (gitignored):
+
+```text
+release\ForgePOS-Setup-1.0.0.exe      # Windows installer (per-user, no admin rights)
+release\ForgePOS-1.0.0-portable.zip   # Unzip anywhere and run ForgePOS.exe
+```
+
+- Installs per-user to `%LOCALAPPDATA%\Programs\ForgePOS` (no UAC prompt).
+- Creates a Start Menu shortcut and an optional desktop shortcut.
+- Program data (database, backups) lives in `%LOCALAPPDATA%\ForgePOS` and is **kept**
+  when the program is uninstalled; the runtime activation files in the program folder
+  are removed by the uninstaller.
+
+### Option B — Portable zip
+
+Unzip `ForgePOS-1.0.0-portable.zip` to any folder and run `ForgePOS.exe`. The same
+folder can be copied to another computer — on first launch there, ForgePOS shows the
+activation screen and e-mails a one-time code to the owner's address.
+
+### Option C — Run from source
+
+Requirements: **Python 3.10+ on Windows 10/11** with Tkinter (included in the
+python.org installer).
+
+```powershell
+python -m pip install -r requirements.txt
+
+# double-click run.bat, or from a terminal:
+python main.py
+
+# optional editable install (adds the `forgepos` command)
+python -m pip install -e .
+```
+
+### Build the installer yourself
+
+Requirements: Python 3.10+ with `requirements.txt` installed (includes PyInstaller)
+and **Inno Setup 6** (ISCC found on PATH or in its default install folder).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1
+
+# options
+powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1 -SkipTests
+powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1 -SkipInstaller
+powershell -ExecutionPolicy Bypass -File packaging\build_installer.ps1 -SkipPortableZip
+```
+
+The script reads the version from `src/forgepos/__init__.py`, runs pytest, builds
+`dist\ForgePOS\ForgePOS.exe` with `packaging\forgepos.spec`, zips the folder into
+`release\ForgePOS-<version>-portable.zip`, and compiles
+`release\ForgePOS-Setup-<version>.exe` with `packaging\ForgePOS.iss`.
+
+Bundled into the frozen build: SQL migrations, `assets/` (including the app icon),
+ReportLab and OpenPyXL. The exe icon and Windows version resource come from
+`assets\icons\forgepos.ico` and `packaging\version_info.txt` — keep the version in
+`src/forgepos/__init__.py`, `pyproject.toml` and `packaging\version_info.txt` in step.
+
+---
+
+## First run
+
+The database is created automatically at `%LOCALAPPDATA%\ForgePOS\forgepos.db`
+(override the folder with the `FORGEPOS_DATA_DIR` environment variable; tests and the
+demo also use `FORGEPOS_INSTALL_DIR` and `FORGEPOS_MACHINE_ID`).
+
+1. **First launch on this computer** registers the install silently — a hidden
+   `.forgepos-install` marker is written beside the program and a signed hardware-bound
+   record `.forgepos.lic` is written to the data folder.
+2. Because no default password is shipped, the login window opens in
+   **Create administrator account** mode: enter full name, username, and a password of
+   at least 8 characters containing letters and digits. You are returned to the
+   sign-in form.
+3. Sign in to open the **Dashboard** workspace.
+
+After 5 failed attempts an account is locked for 5 minutes. Every login success and
+failure is written to `audit_logs`.
+
+Default records come from the migrations: five roles, default settings, six product
+categories, a **Walk-in Customer** record and eight dining tables (`T-01` … `T-08`).
+No sample products or users are created.
+
+### Activating a copied installation
+
+When the ForgePOS program folder is copied to a different computer, the startup gate
+shows **Activate this computer**:
+
+1. The owner configures **Owner e-mail**, Gmail address/app password and SMTP host/port
+   in **Settings → Security & Activation → Save Settings** on the original computer.
+   This writes a signed `activation_config.json` into the program folder that travels
+   with a copied folder (the app password is stored obfuscated, never in plain text).
+2. On the new computer, press **Send OTP**. ForgePOS e-mails a random 6-digit code to
+   the owner's Gmail address (shown masked on screen, e.g. `ow***@gmail.com`).
+3. Enter the code and press **Activate ForgePOS**. The code is valid for 10 minutes,
+   can be used once, allows up to 5 attempts and has a 60-second resend cooldown.
+4. On success the computer is bound to this install record and the normal sign-in
+   screen opens — the same restaurant data, users and settings are right there.
+
+If the e-mailed code cannot be sent because no config was carried over, copy
+`activation_config.json` from the original program folder into the new one.
+
+---
+
+## Workspace overview
+
+### Shell and navigation
+
+After sign-in the workspace shows a slim two-row top header instead of a sidebar:
+
+- **Row 1** — `FP` badge, restaurant name (from Settings), the app subtitle, a live
+  register badge (`REGISTER OPEN` / `REGISTER CLOSED`), the signed-in user with role,
+  a ticking clock and **Logout**.
+- **Row 2** — a dark horizontal navigation bar with only the modules the signed-in
+  user's permissions allow.
+- **Body** — the selected page, fully expanded.
+
+Opening a page the role does not permit shows a "Page unavailable" card instead of
+the page. A role with no modules gets a "No modules assigned" message. A 30-second
+watchdog applies register auto-close, runs due scheduled backups, and refreshes the
+register/dashboard pages when something changes behind the user.
+
+| Nav item | Permission | What it does |
+|---|---|---|
+| **Dashboard** | `dashboard.view` | Today's sales, register state, open orders, table status, stock alerts, payment mix, udhaar outstanding, recent sales and quick actions |
+| **POS** | `pos.use` | Product grid with search/category filter, Takeaway / Delivery / Dine-in, customer picker, cart, discounts, hold/edit/open orders, checkout and payment |
+| **Orders** | `orders.manage` | Open orders with type filter, open in POS, cancel with mandatory reason, recent completed sales |
+| **Sales** | `sales.view` | Completed invoices with date/type/search filters and totals; sale details with items, payments, **Reprint**, **Reopen for Edit** and **Void Sale** |
+| **Products** | `products.manage` | Products and categories: add/edit/deactivate, SKU, price, stock, description; stock edits write inventory movements |
+| **Purchases** | `purchases.manage` | Tabs for **Purchases** (new purchase, view/print voucher, void), **Suppliers** (add/edit/deactivate, balances) and **Expenses** (record business expenses) |
+| **Customers** | `customers.manage` | Registered customer directory with add/edit/deactivate, phone, address, notes and udhaar balance |
+| **Udhaar** | `udhaar.manage` | Tabs for **Customer Udhaar** and **Employee Advances**: ledgers, receive payment / record advance / repayment / adjustments |
+| **Reports** | `reports.view` | 20 reports with filters, on-screen preview, **Print** and **Export…** (CSV, PDF, Excel) |
+| **Register** | `shifts.manage` | Open/close shifts, expected vs counted cash, variance note, cash movements in the shift, shift history, auto-close rule display |
+| **Users & Roles** | `users.manage` | Staff accounts, role assignment, activate/deactivate, password reset |
+| **Settings** | `settings.manage` | Restaurant profile, receipt/currency, tax, register closing, printing, backups & restore, software reset, security & activation |
+
+Additional permissions: `sales.void` (reopen/void completed sales) and `reports.view`.
+
+Seeded roles (migration 003 grants the expansion permissions):
+
+| Role | Permissions |
+|---|---|
+| Administrator | Everything |
+| Manager | Dashboard, POS, Orders, Sales (incl. reopen/void), Products, Customers, Purchases, Udhaar, Reports, Register |
+| Cashier | Dashboard, POS, Orders, Sales (view only), Customers, Udhaar, Register |
+| Kitchen Staff | Dashboard |
+| Accountant | Dashboard, Sales (view), Reports |
+
+---
+
+## Modules in detail
+
+### Dashboard
+Today's completed sales, order count, register state, open-order count, active tables,
+low/out-of-stock products, payment mix, udhaar outstanding and recent sales, with
+quick actions to open the register, start a POS order or jump to open orders.
+
+### POS and payments
+- Opens on **Takeaway**. **Delivery** collects name, phone, address and delivery charge
+  (auto-filled from a selected registered customer); **Dine-in** selects a free table
+  and recalls the active order when an occupied table is chosen.
+- Clicking a product adds it to the cart; quantity +/−, remove line, notes, fixed or
+  percentage discount (within limits), live subtotal/discount/delivery/tax/total.
+- **Payment dialog**: cash (with received amount and change), card, bank transfer and
+  credit (udhaar, for a registered non-walk-in customer). Split payments are allowed
+  as long as the remaining balance reaches zero.
+- After completing a sale, the **Sale Complete** dialog shows the invoice summary, a
+  print choice (**Do not print / Customer receipt / Kitchen slip / Both** — default
+  from settings), a live text preview of exactly what the printer would receive, a
+  **Change Printers** shortcut to Settings, and a **Print** button. The outcome
+  (printed / preview / failed with reason) is shown in the POS status line.
+
+### Printing
+- Formats: 80 mm (48 columns) or 58 mm (32 columns), set in Settings.
+- Customer receipt includes restaurant name/address/phone, invoice, date, order type,
+  customer, cashier, items with quantity × rate, notes, subtotal, discount, delivery
+  charge, tax, total, payments, change, udhaar due and receipt footer.
+- Kitchen slip lists order number, type, table/customer, items and notes (prices are
+  optional via the "Show prices on kitchen slips" setting).
+- Raw ESC/POS bytes are sent to the selected Windows printer; no printer configured
+  means preview-only. Every attempt is written to `print_jobs`; failures are audited
+  and never interrupt the sale. Reprints are clearly marked as reprints.
+- Purchase vouchers and generated reports can also be printed; Settings has a
+  **Print Test Page** button and a printer list refreshed from Windows.
+
+### Orders and sales correction
+- Open orders can be edited in POS, held, or cancelled with a reason (which frees the
+  table).
+- Completed sales can be corrected from **Sales → Sale Details** (requires
+  `sales.void`, an open register shift and a sale that belongs to the same open shift):
+  - **Reopen for Edit** reverses the sale (stock restored, cash refunded, udhaar
+    credited back, payments removed) and puts the order back on the POS as open so a
+    corrected version can be checked out.
+  - **Void Sale** reverses the same effects and cancels the sale permanently while
+    keeping its invoice number for audit.
+  - Both require a typed reason and write an audit entry with the refunds/stock
+    restored. Sales history and the **Voided / Cancelled Sales** report show the result.
+
+### Products, categories and stock
+- Product and category CRUD with activate/deactivate, duplicate-SKU protection,
+  sorting order and price ≥ 0.
+- Stock is a quantity on the product. Direct stock edits in the product dialog write an
+  `inventory_movements` adjustment row; sales deduct stock and purchases add stock in
+  the same transaction as the order/purchase. Out-of-stock products are disabled in POS.
+- Threshold-based low stock list on the dashboard and in reports.
+
+### Purchases, suppliers and expenses
+- **Suppliers**: name, contact person, phone, address, notes, active flag.
+- **Purchases**: supplier (optional), invoice reference, date, lines (product-linked
+  lines add stock; free-text lines record cost only), quantity, unit, unit cost, paid
+  from **Cash / Bank / Credit (payable)**. Creating a purchase updates stock, writes
+  `inventory_movements` (`purchase`) and records payables for credit purchases;
+  voiding requires a reason and reverses stock (never below zero) and payables.
+- **Expenses**: category, description, amount, paid from (Cash/Bank), payee, date,
+  notes. Expenses are recorded for reporting and cannot be edited or deleted —
+  adjustments are recorded separately.
+
+### Customers
+- Directory with search, add/edit, activate/deactivate, phone, address and notes;
+  shows each customer's outstanding udhaar. The system Walk-in Customer is locked
+  (cannot be edited or deleted) and cannot be given credit.
+
+### Udhaar (customer credit and employee advances)
+- **Customer Udhaar**: accounts list with balances; per-customer ledger with date,
+  type, reference, debit, credit and running balance. **Receive Payment** accepts cash,
+  card or bank transfer with optional reference/note; **Adjust Balance** requires a
+  reason and an amount (positive increases the balance, negative reduces it).
+- **Employee Advances**: staff accounts with outstanding balances; record advance
+  (cash/bank, reason, reference), repayment (cash/card/bank) and adjustments, each with
+  a full ledger.
+- Credit sales in POS, udhaar payments, adjustments, reopens and voids all post
+  ledger entries inside their transactions, so balances always reconcile with history.
+
+### Reports
+All 20 reports accept the filters relevant to them (date range, order type, cashier,
+customer, payment method, category, product, supplier, threshold, etc.) and can be
+printed or exported from the screen. Exports are written to `.csv`, `.pdf`
+(formatted A4 landscape with header/footer) or `.xlsx` (styled sheets).
+
+| Group | Reports |
+|---|---|
+| Sales | Daily Sales Summary, Sales by Order Type, Sales by Product, Sales by Category, Sales by Cashier, Payment Method Summary, Discount Report, Voided / Cancelled Sales |
+| Purchases & stock | Purchase Summary, Purchase Detail (Items), Supplier Balances, Stock on Hand, Stock Movements, Low Stock |
+| Udhaar | Customer Outstanding Credit, Customer Ledger, Employee Advances, Employee Advance Ledger |
+| Expenses & shifts | Expense Summary, Register Shifts & Variance |
+
+Sales by Product estimates cost and margin from the latest purchase unit cost.
+
+### Register shifts
+- At most one open shift; opening records the float.
+- Expected cash = opening float + all recorded cash movements (cash sales, cash
+  payments on udhaar/advances, refunds and reversals). The shift view lists every
+  cash movement with its type, amount, staff and note.
+- Closing requires a note whenever counted cash differs from expected cash.
+- With auto-close enabled in Settings, an open shift is closed automatically after
+  `closing_time + grace minutes`, provided it was opened before that cutoff; auto-closed
+  shifts record expected cash only (`counted` and `difference` stay blank), reason
+  `auto`, and a `shift.auto_closed` audit entry.
+
+### Users and roles
+- Create/deactivate staff accounts, assign roles, reset passwords (minimum 8 chars,
+  letters and digits), edit full names. Accounts lock for 5 minutes after 5 failures.
+- Permissions are enforced in the service layer; the UI simply hides what is not allowed
+  and shows a denied message if a page is opened directly.
+
+### Settings
+One scrolling screen with a single **Save Settings** button:
+
+- **Restaurant Profile** — name, phone, address and optional logo file path (name,
+  phone and address appear in the header and on receipts).
+- **Receipt & Currency** — currency code and symbol, receipt footer, receipt width
+  (80 mm / 58 mm).
+- **Tax** — tax on/off and percent, rounded half-up on the discounted subtotal.
+- **Register Closing** — auto-close toggle, closing time (`HH:MM`), grace minutes.
+- **Printing** — receipt printer and kitchen printer (from installed Windows
+  printers), show prices on kitchen slips, default print behaviour, **Print Test Page**.
+- **Backups & Restore** — automatic backups on/off, one or more daily backup times
+  (comma-separated `HH:MM`, e.g. `14:00, 22:00`), retention count (1–365), backup
+  folder (blank = `%LOCALAPPDATA%\ForgePOS\backups`), **Backup Now**,
+  **Restore Selected**, **Refresh List**, and the backup file list.
+- **Reset Software** — erases all data, settings and this PC's activation after a
+  pre-reset safety backup; requires the administrator password and typing `RESET`.
+- **Security & Activation** — current computer/install status, owner e-mail, Gmail
+  address, 16-character Gmail App Password (blank keeps the saved one), SMTP host/port,
+  **Send Test Email** and **Save Settings** (which syncs `activation_config.json`).
+
+---
+
+## Backups, restore and reset
+
+- **Backup Now** writes `forgepos-YYYYMMDD-HHMMSS.db` using the SQLite online backup
+  API, verifies it with `PRAGMA integrity_check`, then atomically renames it into place.
+- **Scheduled backups** run at each configured `HH:MM` while ForgePOS is open. A slot
+  that passed while the app was closed runs once on the next watchdog tick or launch.
+  Manual, scheduled, pre-restore and pre-reset runs are all recorded in `backup_runs`.
+- **Retention** keeps the newest N ForgePOS backup files in the backup folder.
+- **Restore** (admin only, from Settings) validates the chosen backup (integrity check +
+  ForgePOS tables), writes a `-pre-restore` safety backup, copies the backup over the
+  live database, re-applies migrations, and asks you to sign in again.
+- **Software Reset** (admin only) saves a `-pre-reset` safety backup, wipes the database
+  and local activation files, creates a fresh database and returns to first-run setup.
+
+---
+
+## Operating rules (enforced in the service layer)
+
+- **Money** is stored as integer paisa (1 rupee = 100 paisa) and formatted with the
+  configured currency symbol.
+- **Order totals**: `subtotal` → `discount` (≤ subtotal) → `tax` on
+  `(subtotal − discount)` rounded half-up to the nearest paisa → plus `delivery charge`
+  for Delivery orders only → `total`.
+- **Save / hold order** (`pos.use`; `orders.manage` when editing) requires an open
+  shift, validates stock without deducting it, merges identical product and note lines,
+  auto-fills blank customer fields from a registered customer, requires name + phone +
+  address on Delivery, requires a table on Dine-in and allows only one open order per
+  table. Editing keeps the unit price captured when the order was started.
+- **Checkout** runs in one `BEGIN IMMEDIATE` transaction: re-checks and deducts stock
+  (writing `inventory_movements`), records payments (cash, card, bank, credit; split
+  payments allowed), adds cash movements for the cash portion, applies credit to the
+  customer's udhaar ledger and requires a registered, active, non-default customer for
+  any credit amount. Cash overpayment shows change; the invoice number is `INV-00001`
+  style and the order becomes `completed` with separate paid and due amounts.
+  Zero-total orders skip payment. Repeated checkout clicks cannot create duplicate
+  sales because checkout only accepts an `open` order.
+- **Reopen/Void** require `sales.void`, an open shift, a reason, and a completed sale
+  from that same shift; stock, cash, udhaar and table state are reversed in one
+  transaction, and the invoice number is never reused (voids keep it on the cancelled
+  order).
+- **Purchases** update stock and supplier payable atomically; voids reverse them and
+  are blocked if the stock has already been sold (stock never goes negative).
+- **Udhaar** balances are computed from ledger entries and can only be changed by
+  payments, advances, repayments, adjustments (with reason) and sales/reversal events.
+- **Backups** are verified with `PRAGMA integrity_check` before they replace the final
+  file name; restore and reset always write a pre-safety backup first.
+- **Audit log**: sign-in attempts, account and permission changes, settings changes,
+  catalogue/customer edits, register shifts, order/cancel/checkout, sale reopen/void,
+  prints (failures), purchases/expenses, udhaar movements, backups/restore/reset and
+  activation events are recorded.
 
 ---
 
@@ -52,203 +454,99 @@ ForgePOS/
 ├── run.bat                      # Double-click Windows launcher
 ├── LICENSE                      # Proprietary license (National Tech Forge)
 ├── README.md
-├── requirements.txt             # Full stack dependencies (future modules + pytest)
+├── requirements.txt             # Runtime + packaging/test dependencies
 ├── pyproject.toml               # Package metadata + pytest config
 │
-├── assets/                      # Static branding assets (future)
-├── backups/                     # Local backups (future)
-├── config/                      # App configuration files (future)
-├── database/
-│   ├── migrations/
-│   │   ├── 001_create_auth_tables.sql   # Users, roles, audit logs
-│   │   └── 002_operations.sql           # Settings, catalogue, customers, shifts, orders...
-│   └── seeds/                   # Sample / demo data (future)
-├── docs/                        # Brief, MVP, features, design documents
-├── packaging/                   # PyInstaller spec and installer scripts (future)
-├── scripts/                     # Developer / maintenance scripts (future)
+├── assets/
+│   └── icons/forgepos.ico|png   # App / installer / title-card brand icon
+├── database/migrations/
+│   ├── 001_create_auth_tables.sql       # Users, roles, audit logs
+│   ├── 002_operations.sql               # Settings, catalogue, customers, tables, shifts, orders...
+│   └── 003_operations_expansion.sql     # Printing, purchases/expenses, udhaar ledgers, backups, activation...
+├── docs/
+│   ├── 01_PROJECT_BRIEF.md
+│   ├── 02_PROJECT_MVP.md
+│   ├── 03_FEATURES_AND_WORKING_MODULES.md
+│   ├── DESIGN.md                        # Palette, type, layout, component rules
+│   └── demo/forgepos-demo.mp4|png       # Product demo video + poster
+├── packaging/
+│   ├── forgepos.spec                    # PyInstaller onedir spec
+│   ├── version_info.txt                 # Windows exe version resource (1.0.0)
+│   ├── ForgePOS.iss                     # Inno Setup per-user installer
+│   └── build_installer.ps1              # One-command tests + exe + zip + installer
 ├── src/forgepos/
-│   ├── app.py                   # Application controller + AppServices wiring
-│   ├── __init__.py              # APP_NAME, __version__
-│   ├── config/paths.py          # Data directory, DB path, resource paths
+│   ├── app.py                   # App controller: activation gate, login, workspace, services
+│   ├── __init__.py              # APP_NAME, __version__ = "1.0.0"
+│   ├── config/paths.py          # Data dir, DB path, install dir, activation files, backups dir
 │   ├── core/
 │   │   ├── audit.py             # Transactional audit log writer
 │   │   ├── database.py          # SQLite connection + migration runner (WAL)
 │   │   ├── errors.py            # ForgeError, PermissionDenied
 │   │   ├── money.py             # Paisa <-> rupee helpers, half-up tax rounding
-│   │   └── security.py          # PBKDF2 hashing + password policy
+│   │   └── security.py          # PBKDF2 hashing, password policy, HMAC signing, code generation
 │   ├── modules/
 │   │   ├── auth/                # Sign-in, first-run admin, lockout, permissions
-│   │   ├── settings/            # Restaurant profile, tax, receipt, auto-close settings
-│   │   ├── products/            # Categories and products
+│   │   ├── settings/            # Profile, tax, receipt, printing, backup and SMTP settings
+│   │   ├── products/            # Categories, products, stock movements
 │   │   ├── customers/           # Registered customers and walk-in default
 │   │   ├── register/            # Shifts, cash movements, auto-close rule
-│   │   ├── orders/              # Orders, cart validation, payments, checkout, sales
+│   │   ├── orders/              # Orders, checkout, payments, reopen/void, sales history
 │   │   ├── users/               # Staff accounts and roles
-│   │   └── ... (gitkeep)        # pos, sales, dashboard, inventory, purchases,
-│   │                            # udhaar, reports, printing, backup, activation
+│   │   ├── printing/            # ESC/POS formatting, Windows spooler, print job log
+│   │   ├── purchases/           # Suppliers, purchases, voids, stock-in, expenses
+│   │   ├── udhaar/              # Customer credit and employee advance ledgers
+│   │   ├── reports/             # 20 reports + CSV/PDF/Excel writers
+│   │   ├── backup/              # Backups, scheduling, retention, restore, reset
+│   │   └── licensing/           # Install marker, hardware fingerprint, OTP e-mail activation
 │   └── ui/
 │       ├── theme.py             # Palette, fonts, ttk styles
-│       ├── login_view.py        # Login + first-run setup screen
+│       ├── login_view.py        # Login + first-run admin setup screen
+│       ├── activation_view.py   # Copied-install "Activate this computer" screen
 │       ├── main_view.py         # Top header, horizontal nav, page swapping, watchdog
-│       ├── widgets/dialogs.py   # ModalDialog base + form helpers
-│       └── pages/               # One page per module + dialogs (see below)
-└── tests/                       # pytest suite (178 tests)
+│       ├── widgets/
+│       │   ├── dialogs.py       # ModalDialog base, ReasonDialog, form helpers
+│       │   └── receipt_dialog.py# Print choice + slip preview + outcome summary
+│       └── pages/               # dashboard, pos, orders, sales, products, purchases,
+│                                # customers, udhaar, reports, register, users, settings
+└── tests/                       # pytest suite (15 files, 284 tests)
 ```
 
 ---
 
-## Getting started
-
-Requirements: **Python 3.10+ on Windows 10/11** (Tkinter is included with the
-python.org installer).
+## Testing
 
 ```powershell
-# Option A: double-click run.bat (uses .venv, then py -3, then python)
-
-# Option B: from a terminal
-python main.py
-
-# Optional editable install (adds the `forgepos` command)
-pip install -e .
+python -m pytest -q
 ```
 
-Installing `requirements.txt` is not required for this milestone.
-
-### First run
-
-The database is created automatically at `%LOCALAPPDATA%\ForgePOS\forgepos.db`
-(override the folder with the `FORGEPOS_DATA_DIR` environment variable).
-
-Because no default password is shipped, the login window opens in
-**Create administrator account** mode on first launch:
-
-1. Enter your full name, a username, and a password of at least 8 characters
-   containing letters and digits.
-2. The administrator account is created and you are returned to the sign-in form.
-3. Sign in to open the **Dashboard** workspace.
-
-After 5 failed attempts an account is locked for 5 minutes. Every login success and
-failure is written to the `audit_logs` table.
-
-Default records are seeded by migration 002: five roles, default settings, six
-product categories, a **Walk-in Customer** record and eight dining tables
-(`T-01` … `T-08`). No sample products or users are created.
-
-### Run tests
-
-```powershell
-pytest
-```
+Currently **284 tests** cover password hashing and policy, database migrations, auth
+and lockout, role permissions, settings validation, products/categories and stock
+movements, customers, register shifts and auto-close, order totals, split payments,
+credit sales and cancellation, printing formats and job logging, purchases, purchase
+voids, expenses, udhaar and employee ledgers, sales reopen/void, all 20 reports and
+their CSV/PDF/Excel exports, scheduled backups/restore/reset, activation/OTP rules and
+the security helpers.
 
 ---
 
-## Workspace overview
-
-### Shell and navigation
-
-After sign-in the workspace shows a slim two-row top header instead of a sidebar:
-
-- **Row 1** — `FP` badge, restaurant name (from Settings), the app subtitle,
-  a live register badge (`REGISTER OPEN` / `REGISTER CLOSED`), the signed-in
-  user with role, a ticking clock, and **Logout**.
-- **Row 2** — a dark horizontal navigation bar with only the modules the signed-in
-  user's permissions allow.
-- **Body** — the selected page, fully expanded.
-
-Opening a page the user's role does not permit shows a "Page unavailable" card
-instead of the page. A role with no modules gets a "No modules assigned" message.
-The shell also runs a 30-second watchdog that applies the register auto-close rule.
-
-| Nav item | Permission | Module |
-|---|---|---|
-| Dashboard | `dashboard.view` | Today's sales, register state, open orders, tables, stock alerts, payment mix, credit outstanding, recent sales, quick actions |
-| POS | `pos.use` | Product grid with search/category filter, Takeaway / Delivery / Dine-in, customer picker, cart, discounts, hold/edit/open orders, checkout |
-| Orders | `orders.manage` | Open orders with type filter, open in POS, cancel with mandatory reason, recent completed sales |
-| Sales | `sales.view` | Completed invoices with date/type/search filters, totals summary, sale detail with items and payments |
-| Products | `products.manage` | Product and category management (add/edit/deactivate, stock, price, SKU, description) |
-| Customers | `customers.manage` | Registered customer directory with add/edit/deactivate, phone, address, notes |
-| Register | `shifts.manage` | Open/close shifts, expected vs counted cash, cash movements, shift history, auto-close rule display |
-| Users & Roles | `users.manage` | Staff accounts, role assignment, activate/deactivate, password reset |
-| Settings | `settings.manage` | Restaurant profile and logo path, currency, receipt footer/width, tax, auto-close rule, backup folder |
-
-Additional permissions exist for future screens: `sales.void` and `reports.view`.
-Seeded roles:
-
-| Role | Permissions |
-|---|---|
-| Administrator | Everything |
-| Manager | All workspace modules except Users & Settings |
-| Cashier | Dashboard, POS, Orders, Sales, Customers, Register |
-| Kitchen Staff | Dashboard |
-| Accountant | Dashboard, Sales |
-
-### Operating rules
-
-Detailed rules live in the service layer, not the screens:
-
-- **Money** is stored as integer paisa (1 rupee = 100 paisa) and formatted with
-  the configured currency symbol.
-- **Order totals**: `subtotal` → `discount` (≤ subtotal) → `tax` on
-  `(subtotal − discount)` rounded half-up to the nearest paisa → plus
-  `delivery charge` for Delivery orders only → `total`.
-- **Save / hold order** (`pos.use`; `orders.manage` when editing): requires an
-  open shift, validates stock without deducting it, merges identical product and
-  note lines, auto-fills blank customer fields from a registered customer, requires
-  name + phone + address on Delivery, requires a table on Dine-in and allows only
-  one open order per table. Editing keeps the unit price captured when the order
-  was started.
-- **Checkout** runs in one `BEGIN IMMEDIATE` transaction: re-checks and deducts
-  stock (writing `inventory_movements` rows), records payments (cash, card, bank
-  transfer, credit/udhaar; split payments allowed), adds cash-movement rows for
-  the cash portion, applies credit to the customer's balance and requires a
-  registered, active, non-default customer for any credit amount. Cash overpayment
-  shows change; the invoice number is `INV-00001` style and the order becomes
-  `completed` with separate paid and due amounts. Zero-total orders skip payment.
-- **Credit sales** track the amount due on the order and on the customer record.
-- **Cancellation** is only possible for open orders and requires a reason; it frees
-  the table. Completed sales are never edited, cancelled or deleted in this build.
-- **Register shifts**: at most one open shift. Expected cash = opening float + all
-  recorded cash movements (sales, cash in/out). Closing requires a note whenever
-  counted cash differs from expected cash. When auto-close is enabled in Settings,
-  an open shift is closed automatically once `closing_time + grace minutes` has
-  passed, provided the shift was opened before that cutoff. Auto-closed shifts
-  record expected cash only (`counted` and `difference` stay blank), store the
-  reason as `auto` and write a `shift.auto_closed` audit entry as `system`.
-- **Audit log**: sign-in attempts, account and permission changes, settings
-  changes, catalogue/customer edits, register shifts and order/cancel/checkout
-  events are recorded.
-
----
-
-## Roadmap (MVP phases)
+## Roadmap
 
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Database, login, first-run admin, permissions | **Done** |
 | 2 | Products, categories, customers, tables | **Done** |
 | 3 | POS order flow and cart | **Done** |
-| 4 | Checkout, payments, thermal printing | **In progress** — checkout & payments done; receipts planned |
-| 5 | Sales history and order recall | **Done** |
+| 4 | Checkout, payments, thermal printing | **Done** |
+| 5 | Sales history, order recall, reopen/void | **Done** |
 | 6 | Register open/close controls | **Done** |
-| 7 | Purchases, suppliers, stock | Planned — operations tables scaffolded, sales consume stock |
-| 8 | Udhaar, employee advances, expenses | Planned — customer credit is tracked on credit sales |
-| 9 | Reports, backup, activation | Planned — settings store logo and backup folder |
-| 10 | QA, installer, training | Planned |
+| 7 | Purchases, suppliers, stock, expenses | **Done** |
+| 8 | Udhaar, employee advances, expenses | **Done** |
+| 9 | Reports, backup, activation/licensing | **Done** |
+| 10 | QA, Windows installer, demo/training | **Done** — 284 tests, PyInstaller exe, Inno Setup installer, portable zip, demo video |
 
-See [`docs/02_PROJECT_MVP.md`](docs/02_PROJECT_MVP.md) for the full scope.
-
----
-
-## Testing
-
-The pytest suite (178 tests) covers password hashing and policy, database
-migrations, authentication and lockout, role permissions, settings validation,
-products/categories, customers, register shifts and auto-close, and the full order
-lifecycle including totals, split payments, credit sales and cancellation.
-
-```powershell
-pytest
-```
+See [`docs/02_PROJECT_MVP.md`](docs/02_PROJECT_MVP.md) for the original MVP scope and
+[`docs/03_FEATURES_AND_WORKING_MODULES.md`](docs/03_FEATURES_AND_WORKING_MODULES.md) for
+the module design reference.
 
 ---
 

@@ -1,6 +1,10 @@
 # ForgePOS — Minimum Viable Product (MVP)
 **Purpose:** Define the first usable release and prevent scope creep.
 
+> **Status — v1.0.0:** The MVP scope in this document is implemented and shipped.
+> See the [README](../README.md) for the as-built feature list, Windows installer
+> instructions, the demo video and test results.
+
 ## 1. MVP objective
 
 Deliver a dependable single-computer Windows POS for a fast-food shop. The MVP must complete the full daily cycle: open register → take orders → print customer/kitchen slips → record sales → manage purchases and Udhaar → close register → view reports → back up data.
