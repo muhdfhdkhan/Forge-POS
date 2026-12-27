@@ -22,7 +22,7 @@ from forgepos.modules.products import Product
 from forgepos.ui.pages.base import BasePage
 from forgepos.ui.pages.common import parse_money, parse_optional_money
 from forgepos.ui.theme import COLORS, ui_font
-from forgepos.ui.widgets import ModalDialog, ReceiptDialog
+from forgepos.ui.widgets import ExpenseDialog, ModalDialog, ReceiptDialog
 from forgepos.ui.widgets.receipt_dialog import outcome_summary
 
 SEARCH_PLACEHOLDER = "Search product name or code..."
@@ -470,12 +470,18 @@ class POSPage(BasePage):
             quick.append(("Open Orders", "orders", "orders.manage"))
         if self.user.has("sales.view"):
             quick.append(("Sales Records", "sales", "sales.view"))
+        if self.user.has("purchases.manage"):
+            quick.append(("Add Expense", "expense", "purchases.manage"))
         for label, key, _permission in quick:
             ttk.Button(
                 inner,
                 text=label,
                 style="SmallGhost.TButton",
-                command=lambda target=key: self.shell.open_page(target),
+                command=(
+                    (lambda: self._add_expense())
+                    if key == "expense"
+                    else (lambda target=key: self.shell.open_page(target))
+                ),
                 cursor="hand2",
             ).pack(fill="x", pady=(0, 5))
 
@@ -681,6 +687,14 @@ class POSPage(BasePage):
         )
         value_widget.grid(row=row, column=1, sticky="e", pady=(2 if strong else 0, 0))
         self._total_widgets[key] = (label_widget, value_widget)
+
+    def _add_expense(self) -> None:
+        created = ExpenseDialog.show(self, services=self.services, user=self.user)
+        if created is not None:
+            self._set_cart_status(
+                f"Expense recorded — {self.money(created.amount_paisa)} ({created.category}).",
+                ok=True,
+            )
 
     # ------------------------------------------------------------- catalog ops
     def _on_search_focus_in(self, _event: object = None) -> None:

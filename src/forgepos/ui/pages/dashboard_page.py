@@ -10,6 +10,7 @@ from forgepos.core.errors import ForgeError
 from forgepos.ui.pages.base import BasePage
 from forgepos.ui.pages.common import short_datetime
 from forgepos.ui.theme import COLORS, ui_font
+from forgepos.ui.widgets import ExpenseDialog
 
 PAYMENT_TILES: tuple[tuple[str, str], ...] = (
     ("cash", "Cash"),
@@ -30,6 +31,18 @@ class DashboardPage(BasePage):
             self._render()
         except ForgeError as exc:
             self.show_error(exc)
+
+    # --------------------------------------------------------------- actions
+    def _quick_action(self, key: str) -> None:
+        if key == "expense":
+            self._record_expense()
+            return
+        self.shell.open_page(key)
+
+    def _record_expense(self) -> None:
+        created = ExpenseDialog.show(self, services=self.services, user=self.user)
+        if created is not None:
+            self.reload()
 
     # ------------------------------------------------------------------ layout
     def _render(self) -> None:
@@ -158,6 +171,8 @@ class DashboardPage(BasePage):
             actions.append(("Register", "register", "SmallGhost.TButton"))
         if self.user.has("sales.view"):
             actions.append(("Sales Records", "sales", "SmallGhost.TButton"))
+        if self.user.has("purchases.manage"):
+            actions.append(("Add Expense", "expense", "SmallGhost.TButton"))
         action_row = ttk.Frame(quick_card, style="Card.TFrame")
         action_row.pack(fill="x", pady=(8, 0))
         if actions:
@@ -166,7 +181,7 @@ class DashboardPage(BasePage):
                     action_row,
                     text=label,
                     style=style_name,
-                    command=lambda target=key: self.shell.open_page(target),
+                    command=lambda target=key: self._quick_action(target),
                     cursor="hand2",
                 )
                 button.grid(row=index // 2, column=index % 2, sticky="ew", padx=(0, 6), pady=(0, 6))
