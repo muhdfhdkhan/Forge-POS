@@ -26,6 +26,7 @@ COLORS: dict[str, str] = {
     "primary_disabled": "#8FB7A2",
     "secondary": "#315B78",
     "secondary_hover": "#26495F",
+    "secondary_disabled": "#8EA3B4",
     "border": "#B8C2CC",
     "border_soft": "#D9E0E7",
     "text": "#202830",
@@ -205,6 +206,25 @@ def apply_theme(root: tk.Misc) -> ttk.Style:
             ("active", COLORS["primary_hover"]),
         ],
         foreground=[("disabled", "#EAF2ED")],
+    )
+    style.configure(
+        "DineIn.TButton",
+        background=COLORS["secondary"],
+        foreground=COLORS["white"],
+        font=ui_font(12, "bold"),
+        padding=(26, 14),
+        borderwidth=0,
+        relief="flat",
+        focuscolor=COLORS["secondary"],
+    )
+    style.map(
+        "DineIn.TButton",
+        background=[
+            ("disabled", COLORS["secondary_disabled"]),
+            ("pressed", COLORS["secondary_hover"]),
+            ("active", COLORS["secondary_hover"]),
+        ],
+        foreground=[("disabled", "#EDF2F6")],
     )
     style.configure(
         "SmallPrimary.TButton",

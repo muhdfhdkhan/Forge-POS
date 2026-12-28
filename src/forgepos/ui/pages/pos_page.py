@@ -249,6 +249,163 @@ class TablePickerDialog(ModalDialog):
         return table
 
 
+def format_order_time(value: str | None) -> str:
+    """Short time label for open order lists (``10:45 PM`` or the raw value)."""
+    text = str(value or "").strip()
+    if not text:
+        return "—"
+    from datetime import datetime
+
+    for pattern in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(text, pattern).strftime("%I:%M %p").lstrip("0")
+        except ValueError:
+            continue
+    return text
+
+
+class DineInOrdersDialog(ModalDialog):
+    """Popup listing only the currently open dine-in orders.
+
+    Staff can pick a running table order here to load it back into the POS for
+    editing or checkout. Takeaway, delivery and completed sales are never
+    listed in this popup.
+    """
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        orders: list[Order],
+        symbol: str = "Rs.",
+        current_order_id: int | None = None,
+    ) -> None:
+        self._orders = list(orders)
+        self._symbol = symbol
+        self._current_order_id = current_order_id
+        self._by_iid: dict[str, Order] = {str(order.id): order for order in self._orders}
+        count = len(self._orders)
+        subtitle = (
+            f"{count} open dine-in order{'s' if count != 1 else ''}. "
+            "Only open dine-in orders are shown — select one to open it in the POS."
+        )
+        if count == 0:
+            subtitle = "No open dine-in orders right now."
+        super().__init__(
+            parent,
+            "Dine-in Orders",
+            width=760,
+            save_text="Open Order",
+            cancel_text="Close",
+            subtitle=subtitle,
+            show_save=bool(self._orders),
+        )
+
+    def build(self, body: ttk.Frame) -> None:
+        body.columnconfigure(0, weight=1)
+        if not self._orders:
+            empty = ttk.Frame(body, style="SoftCard.TFrame", padding=(14, 16))
+            empty.grid(row=0, column=0, sticky="ew", pady=(4, 2))
+            tk.Label(
+                empty,
+                text="No open dine-in orders",
+                bg=COLORS["soft"],
+                fg=COLORS["text"],
+                font=ui_font(12, "bold"),
+                anchor="w",
+            ).pack(fill="x")
+            tk.Label(
+                empty,
+                text=(
+                    "Start a DINE-IN order from the POS rail, assign a table and save it. "
+                    "Running dine-in orders will appear here until they are checked out."
+                ),
+                bg=COLORS["soft"],
+                fg=COLORS["muted"],
+                font=ui_font(10),
+                anchor="w",
+                justify="left",
+                wraplength=680,
+            ).pack(fill="x", pady=(4, 0))
+            return
+
+        wrap = ttk.Frame(body, style="White.TFrame")
+        wrap.grid(row=0, column=0, sticky="nsew", pady=(2, 4))
+        wrap.columnconfigure(0, weight=1)
+        wrap.rowconfigure(0, weight=1)
+        columns = ("order", "table", "items", "customer", "total", "time")
+        headings = {
+            "order": "Order",
+            "table": "Table",
+            "items": "Items",
+            "customer": "Customer",
+            "total": "Total",
+            "time": "Saved",
+        }
+        widths = {"order": 120, "table": 85, "items": 65, "customer": 190, "total": 105, "time": 90}
+        self.tree = ttk.Treeview(
+            wrap, columns=columns, show="headings", height=9, selectmode="browse"
+        )
+        for name in columns:
+            self.tree.heading(name, text=headings[name], anchor="w")
+            self.tree.column(
+                name,
+                width=widths[name],
+                minwidth=widths[name] // 2,
+                anchor="e" if name == "total" else "w",
+                stretch=name == "customer",
+            )
+        scroll = ttk.Scrollbar(wrap, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.tree.tag_configure("odd", background="#F7F9FB")
+        selected_iid = ""
+        for index, order in enumerate(self._orders):
+            iid = str(order.id)
+            self.tree.insert(
+                "",
+                "end",
+                iid=iid,
+                values=(
+                    order.order_no or order.display_ref,
+                    order.table_name or "—",
+                    f"{order.total_quantity} item(s)",
+                    order.customer_display,
+                    format_money(order.total_paisa, self._symbol),
+                    format_order_time(order.created_at),
+                ),
+                tags=("odd",) if index % 2 else (),
+            )
+            if self._current_order_id is not None and order.id == self._current_order_id:
+                selected_iid = iid
+        if selected_iid:
+            self.tree.selection_set(selected_iid)
+            self.tree.see(selected_iid)
+        self.tree.bind("<Double-1>", lambda _event: self.submit())
+        self.tree.bind("<Return>", lambda _event: self.submit())
+        ttk.Label(
+            body,
+            text="Double-click an order or press Open Order to load it into the POS.",
+            style="Hint.TLabel",
+        ).grid(row=1, column=0, sticky="w", pady=(4, 0))
+        self.focus_first(self.tree)
+
+    def on_save(self) -> object:
+        if not self._orders:
+            raise ForgeError("There are no open dine-in orders to open.")
+        try:
+            selection = self.tree.selection()
+        except AttributeError:
+            selection = ()
+        if not selection:
+            raise ForgeError("Select a dine-in order to open.")
+        order = self._by_iid.get(selection[0])
+        if order is None:
+            raise ForgeError("Select a dine-in order to open.")
+        return order
+
+
 class DineInSavedDialog(ModalDialog):
     """Shown after saving a dine-in order: print a kitchen slip or start a new order."""
 
@@ -749,21 +906,24 @@ class POSPage(BasePage):
         tk.Frame(inner, bg=COLORS["border_soft"], height=1).pack(fill="x", pady=(10, 8))
         quick: list[tuple[str, str, str]] = []
         if self.user.has("orders.manage"):
+            quick.append(("Dine-in Orders", "dine_in_orders", "orders.manage"))
             quick.append(("Open Orders", "orders", "orders.manage"))
         if self.user.has("sales.view"):
             quick.append(("Sales Records", "sales", "sales.view"))
         if self.user.has("purchases.manage"):
             quick.append(("Add Expense", "expense", "purchases.manage"))
         for label, key, _permission in quick:
+            if key == "expense":
+                command = self._add_expense
+            elif key == "dine_in_orders":
+                command = self._open_dine_in_orders
+            else:
+                command = lambda target=key: self.shell.open_page(target)
             ttk.Button(
                 inner,
                 text=label,
                 style="SmallGhost.TButton",
-                command=(
-                    (lambda: self._add_expense())
-                    if key == "expense"
-                    else (lambda target=key: self.shell.open_page(target))
-                ),
+                command=command,
                 cursor="hand2",
             ).pack(fill="x", pady=(0, 5))
 
@@ -987,6 +1147,43 @@ class POSPage(BasePage):
                 ok=True,
             )
 
+    def _open_dine_in_orders(self) -> None:
+        """Show the popup that lists only open dine-in orders and load the choice."""
+        if self._loading:
+            return
+        try:
+            open_orders = self.services.orders.list_open_orders("dine_in")
+        except ForgeError as exc:
+            self.show_error(exc)
+            return
+        chosen = DineInOrdersDialog.show(
+            self,
+            orders=open_orders,
+            symbol=self._symbol,
+            current_order_id=self.order.id if self.order is not None else None,
+        )
+        if not isinstance(chosen, Order):
+            return
+        if self.order is not None and self.order.id == chosen.id:
+            self._set_cart_status(
+                f"Dine-in order {chosen.order_no or chosen.display_ref} is already open on this screen.",
+                ok=True,
+            )
+            return
+        table_part = f" for Table {chosen.table_name}" if chosen.table_name else ""
+        if self.cart and not messagebox.askyesno(
+            "Open Dine-in Order",
+            f"{chosen.order_no or chosen.display_ref}{table_part} is still open.\n\n"
+            "Open it and replace the current cart?",
+            parent=self,
+        ):
+            return
+        self._load_order(chosen.id)
+        self._set_cart_status(
+            f"Opened dine-in order {chosen.order_no or chosen.display_ref}{table_part}.",
+            ok=True,
+        )
+
     # ------------------------------------------------------------- catalog ops
     def _on_search_focus_in(self, _event: object = None) -> None:
         if self._search_placeholder:
@@ -1204,12 +1401,16 @@ class POSPage(BasePage):
         self.table_var.set(table.name if table is not None else "—")
 
     def _update_hold_button(self) -> None:
+        dine_in = self.order_type == "dine_in"
         if self.order is not None:
-            self.hold_button.configure(text="Update Order")
-        elif self.order_type == "dine_in":
-            self.hold_button.configure(text="Save Order")
+            text = "Update Order"
+        elif dine_in:
+            text = "Save Order"
         else:
-            self.hold_button.configure(text="Hold Order")
+            text = "Hold Order"
+        self.hold_button.configure(
+            text=text, style="DineIn.TButton" if dine_in else "Ghost.TButton"
+        )
 
     def _set_order_type(self, kind: str, *, table: TableInfo | None = None) -> None:
         if kind not in ORDER_TYPE_LABELS:

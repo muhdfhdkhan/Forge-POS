@@ -5,7 +5,11 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from forgepos.modules.orders import TableInfo
-from forgepos.ui.pages.pos_page import find_table_by_number, table_number_key
+from forgepos.ui.pages.pos_page import (
+    find_table_by_number,
+    format_order_time,
+    table_number_key,
+)
 from forgepos.ui.widgets import kitchen_print_status
 
 TABLES = [
@@ -62,3 +66,12 @@ def test_kitchen_print_status_messages() -> None:
     failed = SimpleNamespace(status="failed", printer_name="Kitchen 80mm", error="offline")
     message, is_error = kitchen_print_status(order, failed)
     assert is_error and "offline" in message
+
+
+def test_format_order_time_renders_short_times() -> None:
+    assert format_order_time("2026-12-28 21:05:30") == "9:05 PM"
+    assert format_order_time("2026-12-28 09:05") == "9:05 AM"
+    assert format_order_time("2026-12-28T14:30:00") == "2:30 PM"
+    assert format_order_time("") == "—"
+    assert format_order_time(None) == "—"
+    assert format_order_time("not a date") == "not a date"
