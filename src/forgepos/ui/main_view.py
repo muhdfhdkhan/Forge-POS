@@ -67,6 +67,9 @@ class MainView(ttk.Frame):
         self._clock_var = tk.StringVar()
         self._brand_var = tk.StringVar()
         self._badge_var = tk.StringVar()
+        self._header: tk.Frame | None = None
+        self._nav: tk.Frame | None = None
+        self._chrome_visible = True
 
         self._nav_items = [item for item in NAV_ITEMS if self.user.has(item[2])]
         allowed = {key for key, _label, _permission in self._nav_items}
@@ -104,6 +107,7 @@ class MainView(ttk.Frame):
         header = tk.Frame(self, bg=COLORS["workspace"])
         header.grid(row=0, column=0, sticky="ew")
         header.grid_columnconfigure(1, weight=1)
+        self._header = header
 
         # Left: application identity
         left = tk.Frame(header, bg=COLORS["workspace"])
@@ -186,6 +190,7 @@ class MainView(ttk.Frame):
     def _build_nav(self) -> None:
         nav = tk.Frame(self, bg=COLORS["sidebar"])
         nav.grid(row=1, column=0, sticky="ew")
+        self._nav = nav
         inner = tk.Frame(nav, bg=COLORS["sidebar"])
         inner.pack(fill="x", padx=10)
         for key, label, permission in self._nav_items:
@@ -247,6 +252,25 @@ class MainView(ttk.Frame):
             return
         page.pack(fill="both", expand=True)
         self._page = page
+        # POS opens full screen (header and nav hidden) to use the whole window.
+        self.set_chrome_visible(key != "pos")
+
+    # -------------------------------------------------------------- full screen
+    def set_chrome_visible(self, visible: bool) -> None:
+        """Show or hide the top header and navigation bar (POS full screen)."""
+        self._chrome_visible = visible
+        for widget in (self._header, self._nav):
+            if widget is None:
+                continue
+            try:
+                if not widget.winfo_exists():
+                    continue
+                if visible:
+                    widget.grid()
+                else:
+                    widget.grid_remove()
+            except tk.TclError:
+                continue
 
     def _style_nav(self) -> None:
         for key, button in self._nav_buttons.items():
@@ -287,6 +311,7 @@ class MainView(ttk.Frame):
     def _show_error(self, message: str) -> None:
         if self._page_holder is None:
             return
+        self.set_chrome_visible(True)
         for child in self._page_holder.winfo_children():
             child.destroy()
         self._page = None

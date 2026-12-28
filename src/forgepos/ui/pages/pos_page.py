@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import tkinter as tk
 from dataclasses import dataclass
@@ -22,7 +23,13 @@ from forgepos.modules.products import Product
 from forgepos.ui.pages.base import BasePage
 from forgepos.ui.pages.common import parse_money, parse_optional_money
 from forgepos.ui.theme import COLORS, ui_font
-from forgepos.ui.widgets import ExpenseDialog, ModalDialog, ReceiptDialog
+from forgepos.ui.widgets import (
+    ExpenseDialog,
+    KitchenSlipDialog,
+    ModalDialog,
+    ReceiptDialog,
+    kitchen_print_status,
+)
 from forgepos.ui.widgets.receipt_dialog import outcome_summary
 
 SEARCH_PLACEHOLDER = "Search product name or code..."
@@ -32,6 +39,54 @@ ORDER_TYPE_BUTTONS: tuple[tuple[str, str], ...] = (
     ("delivery", "DELIVERY"),
     ("dine_in", "DINE-IN"),
 )
+# (payment method code, label) shown as the three big checkout choices.
+CHECKOUT_METHODS: tuple[tuple[str, str], ...] = (
+    ("cash", "Cash"),
+    ("bank", "Online"),
+    ("credit", "Udhaar"),
+)
+_TABLE_NUMBER_PATTERN = re.compile(r"^(?:table\s*|t\s*-?\s*|#\s*)?0*(\d+)$", re.IGNORECASE)
+
+
+def customer_label(customer: Customer) -> str:
+    if customer.is_default:
+        return customer.name
+    return f"{customer.name} — {customer.phone}" if customer.phone else customer.name
+
+
+def table_number_key(text: str) -> str | None:
+    """Canonical key for a typed table number ('3', 'T-3', 'Table 03' -> 'T-03')."""
+    raw = " ".join(str(text or "").split()).strip()
+    if not raw:
+        return None
+    match = _TABLE_NUMBER_PATTERN.match(raw)
+    if match is None:
+        return None
+    number = int(match.group(1))
+    return f"T-{number:02d}" if number < 100 else f"T-{number}"
+
+
+def find_table_by_number(tables: list[TableInfo] | tuple[TableInfo, ...], text: str) -> TableInfo | None:
+    """Match a typed table number or name against the configured tables."""
+    raw = " ".join(str(text or "").split()).strip()
+    if not raw:
+        return None
+    lowered = raw.lower()
+    for table in tables:
+        if table.name.lower() == lowered:
+            return table
+    key = table_number_key(raw)
+    if key is None:
+        return None
+    for table in tables:
+        if table.name.lower() == key.lower():
+            return table
+    number = int(key.split("-")[1])
+    for table in tables:
+        table_key = table_number_key(table.name)
+        if table_key is not None and int(table_key.split("-")[1]) == number:
+            return table
+    return None
 
 
 @dataclass
@@ -90,8 +145,190 @@ class QuickCustomerDialog(ModalDialog):
         )
 
 
+class TablePickerDialog(ModalDialog):
+    """Pick a dine-in table by typing its number or clicking a table tile."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        tables: list[TableInfo],
+        current_table_id: int | None = None,
+    ) -> None:
+        self._tables = list(tables)
+        self.number_var = tk.StringVar()
+        current = next((t for t in self._tables if t.id == current_table_id), None)
+        subtitle = (
+            "Enter a table number (for example 3 or T-03) or pick a table below. "
+            "Occupied tables open their running order."
+        )
+        if current is not None:
+            subtitle += f" Current table: {current.name}."
+        super().__init__(
+            parent,
+            "Dine-in Table",
+            width=660,
+            save_text="Select Table",
+            subtitle=subtitle,
+        )
+
+    def build(self, body: ttk.Frame) -> None:
+        body.columnconfigure(0, weight=1)
+        ttk.Label(body, text="Table number", style="Field.TLabel").grid(
+            row=0, column=0, sticky="w"
+        )
+        entry_row = ttk.Frame(body, style="Form.TFrame")
+        entry_row.grid(row=1, column=0, sticky="ew", pady=(3, 10))
+        entry_row.columnconfigure(0, weight=1)
+        self.number_entry = ttk.Entry(
+            entry_row, textvariable=self.number_var, style="Form.TEntry"
+        )
+        self.number_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.number_entry.bind("<Return>", lambda _event: self.submit())
+        ttk.Button(
+            entry_row,
+            text="Select",
+            style="SmallPrimary.TButton",
+            command=self.submit,
+            cursor="hand2",
+        ).grid(row=0, column=1)
+
+        if not self._tables:
+            ttk.Label(
+                body,
+                text="No dining tables are configured. Ask an administrator to add tables.",
+                style="CardText.TLabel",
+                wraplength=600,
+                justify="left",
+            ).grid(row=2, column=0, sticky="w", pady=(4, 0))
+        else:
+            grid = ttk.Frame(body, style="Form.TFrame")
+            grid.grid(row=2, column=0, sticky="ew")
+            for index, table in enumerate(self._tables):
+                row, column = divmod(index, 4)
+                occupied = table.is_occupied
+                bg = COLORS["occupied_bg"] if occupied else COLORS["available_bg"]
+                fg = COLORS["occupied_text"] if occupied else COLORS["success"]
+                if occupied:
+                    status_text = f"Occupied · {table.open_order_no or 'open'}"
+                else:
+                    status_text = f"Free · {table.capacity} seats"
+                text = f"{table.name}\n{status_text}"
+                tile = tk.Button(
+                    grid,
+                    text=text,
+                    font=ui_font(10, "bold"),
+                    bg=bg,
+                    fg=fg,
+                    activebackground=COLORS["sidebar_selected"],
+                    activeforeground=COLORS["sidebar_selected_text"],
+                    relief="solid",
+                    bd=1,
+                    padx=8,
+                    pady=10,
+                    wraplength=132,
+                    justify="center",
+                    cursor="hand2",
+                    command=lambda chosen=table: self._choose(chosen),
+                )
+                tile.grid(row=row, column=column, sticky="nsew", padx=3, pady=3)
+                grid.columnconfigure(column, weight=1, uniform="tables")
+        self.focus_first(self.number_entry)
+
+    def _choose(self, table: TableInfo) -> None:
+        self.result = table
+        self.close()
+
+    def on_save(self) -> object:
+        text = self.number_var.get().strip()
+        if not text:
+            raise ForgeError("Enter a table number or pick a table below.")
+        table = find_table_by_number(self._tables, text)
+        if table is None:
+            raise ForgeError(f"Table '{text}' was not found. Pick one of the tables below.")
+        return table
+
+
+class DineInSavedDialog(ModalDialog):
+    """Shown after saving a dine-in order: print a kitchen slip or start a new order."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        order: Order,
+        updated: bool = False,
+        symbol: str = "Rs.",
+    ) -> None:
+        self._order = order
+        self._symbol = symbol
+        super().__init__(
+            parent,
+            "Dine-in Order Saved",
+            width=560,
+            save_text="Print Kitchen Slip",
+            cancel_text="New Order",
+            subtitle=(
+                "The dine-in order was updated." if updated else "The dine-in order was saved."
+            )
+            + " Print a kitchen slip for the kitchen, or start a new order.",
+        )
+
+    def build(self, body: ttk.Frame) -> None:
+        order = self._order
+        summary = ttk.Frame(body, style="SoftCard.TFrame", padding=(12, 9))
+        summary.pack(fill="x")
+        heading = f"Order {order.order_no or order.display_ref}  ·  {order.order_type_label}"
+        if order.table_name:
+            heading += f"  ·  Table {order.table_name}"
+        tk.Label(
+            summary,
+            text=heading,
+            bg=COLORS["soft"],
+            fg=COLORS["text"],
+            font=ui_font(12, "bold"),
+            anchor="w",
+        ).pack(fill="x")
+        items = list(order.items)
+        if items:
+            listed = ", ".join(f"{item.quantity} × {item.product_name}" for item in items[:6])
+            if len(items) > 6:
+                listed += f"  +{len(items) - 6} more"
+            tk.Label(
+                summary,
+                text=listed,
+                bg=COLORS["soft"],
+                fg=COLORS["muted"],
+                font=ui_font(10),
+                anchor="w",
+                justify="left",
+                wraplength=480,
+            ).pack(fill="x", pady=(4, 0))
+        tk.Label(
+            summary,
+            text=f"{order.customer_display}  ·  {order.total_quantity} item(s)  ·  {format_money(order.total_paisa, self._symbol)}",
+            bg=COLORS["soft"],
+            fg=COLORS["text"],
+            font=ui_font(10, "bold"),
+            anchor="w",
+        ).pack(fill="x", pady=(4, 0))
+        ttk.Label(
+            body,
+            text=(
+                "Printing opens the kitchen slip preview first. The order stays open until "
+                "payment is taken from Open Orders or by checking it out here."
+            ),
+            style="Hint.TLabel",
+            wraplength=480,
+            justify="left",
+        ).pack(anchor="w", pady=(10, 0))
+
+    def on_save(self) -> object:
+        return "print"
+
+
 class PaymentDialog(ModalDialog):
-    """Take one or more tenders (split payments allowed) and complete the sale."""
+    """Simple checkout popup: Cash, Online or Udhaar for the full order total."""
 
     def __init__(self, parent: tk.Misc, *, services, user, order: Order) -> None:
         self._services = services
@@ -99,268 +336,297 @@ class PaymentDialog(ModalDialog):
         self.order = order
         self._symbol = services.settings.get("currency_symbol") or "Rs."
         self._total = order.total_paisa
-        self._remaining = order.total_paisa
-        self._payments: list[PaymentInput] = []
-
-        self._method_map: dict[str, str] = {"Cash": "cash", "Card": "card", "Bank Transfer": "bank"}
-        if self._credit_allowed():
-            self._method_map["Credit (Udhaar)"] = "credit"
-        self._methods = tuple(self._method_map)
-
-        self.method_var = tk.StringVar(value="Cash")
-        self.amount_var = tk.StringVar(value=format_amount(self._total))
-        self.received_var = tk.StringVar()
+        self._customers: list[Customer] = []
+        self._customer_by_label: dict[str, Customer] = {}
+        self.method_var = tk.StringVar(value="cash")
+        self.received_var = tk.StringVar(value=format_amount(self._total))
         self.reference_var = tk.StringVar()
+        self.customer_var = tk.StringVar()
+        self.customer_note_var = tk.StringVar()
+        self._method_buttons: dict[str, tk.Button] = {}
+        self._detail_frames: dict[str, ttk.Frame] = {}
         super().__init__(
             parent,
-            f"Take Payment — {order.order_no or order.display_ref}",
-            width=680,
-            save_text="Complete Payment",
+            f"Checkout — {order.order_no or order.display_ref}",
+            width=600,
+            save_text="Complete Sale",
             cancel_text="Back to Order",
-            subtitle=(
-                f"{order.order_type_label} · {order.customer_display} · "
-                "The invoice number is assigned when payment completes."
-            ),
+            subtitle="Choose how the customer is paying. The invoice number is assigned when the sale completes.",
         )
 
     # ---------------------------------------------------------------- helpers
     def _money(self, paisa: int) -> str:
         return format_money(paisa, self._symbol)
 
-    def _credit_allowed(self) -> bool:
-        customer_id = self.order.customer_id
-        if customer_id is None:
-            return False
-        try:
-            customer = self._services.customers.get_customer(customer_id)
-        except ForgeError:
-            return False
-        return customer.is_active and not customer.is_default
+    @staticmethod
+    def _customer_label(customer: Customer) -> str:
+        return customer_label(customer)
+
+    def _order_heading(self) -> str:
+        order = self.order
+        heading = f"{order.order_no or '—'} · {order.order_type_label}"
+        if order.table_name:
+            heading += f" · Table {order.table_name}"
+        return heading
 
     # ------------------------------------------------------------------ build
     def build(self, body: ttk.Frame) -> None:
         # ---- summary strip -------------------------------------------------
-        summary = ttk.Frame(body, style="SoftCard.TFrame", padding=(12, 8))
+        summary = ttk.Frame(body, style="SoftCard.TFrame", padding=(12, 9))
         summary.pack(fill="x")
-        for index in range(3):
-            summary.columnconfigure(index, weight=1, uniform="pay-sum")
-        cells = (
-            ("ORDER", f"{self.order.order_no or '—'} · {self.order.order_type_label}", COLORS["text"], 10, "bold"),
-            ("CUSTOMER", self.order.customer_display, COLORS["text"], 10, "bold"),
-            ("TOTAL DUE", self._money(self._total), COLORS["primary"], 15, "bold"),
-        )
-        for index, (label, value, color, size, weight) in enumerate(cells):
-            cell = tk.Frame(summary, bg=COLORS["soft"])
-            cell.grid(row=0, column=index, sticky="w", padx=(0, 14))
-            tk.Label(
-                cell, text=label, bg=COLORS["soft"], fg=COLORS["muted"], font=ui_font(8, "bold")
-            ).pack(anchor="w")
-            tk.Label(
-                cell, text=value, bg=COLORS["soft"], fg=color, font=ui_font(size, weight), anchor="w"
-            ).pack(anchor="w")
+        summary.columnconfigure(0, weight=1)
+        left = tk.Frame(summary, bg=COLORS["soft"])
+        left.grid(row=0, column=0, sticky="w")
+        tk.Label(
+            left, text="ORDER", bg=COLORS["soft"], fg=COLORS["muted"], font=ui_font(8, "bold")
+        ).pack(anchor="w")
+        tk.Label(
+            left,
+            text=self._order_heading(),
+            bg=COLORS["soft"],
+            fg=COLORS["text"],
+            font=ui_font(12, "bold"),
+            anchor="w",
+        ).pack(anchor="w")
+        right = tk.Frame(summary, bg=COLORS["soft"])
+        right.grid(row=0, column=1, sticky="e")
+        tk.Label(
+            right, text="TOTAL DUE", bg=COLORS["soft"], fg=COLORS["muted"], font=ui_font(8, "bold")
+        ).pack(anchor="e")
+        tk.Label(
+            right,
+            text=self._money(self._total),
+            bg=COLORS["soft"],
+            fg=COLORS["primary"],
+            font=ui_font(18, "bold"),
+            anchor="e",
+        ).pack(anchor="e")
 
-        # ---- tender entry --------------------------------------------------
-        form = ttk.Frame(body, style="Form.TFrame")
-        form.pack(fill="x", pady=(10, 0))
-        self._form = form
-
-        def add_field(column: int, label: str, widget: tk.Misc, *, weight: int = 0) -> None:
-            ttk.Label(form, text=label, style="Field.TLabel").grid(
-                row=0, column=column, sticky="w", pady=(0, 3), padx=(0, 8)
+        # ---- method buttons ------------------------------------------------
+        methods = ttk.Frame(body, style="Form.TFrame")
+        methods.pack(fill="x", pady=(12, 0))
+        for index, (code, label) in enumerate(CHECKOUT_METHODS):
+            methods.columnconfigure(index, weight=1, uniform="pay-method")
+            button = tk.Button(
+                methods,
+                text=label,
+                font=ui_font(12, "bold"),
+                relief="solid",
+                bd=1,
+                pady=13,
+                cursor="hand2",
+                command=lambda target=code: self._select_method(target),
             )
-            widget.grid(row=1, column=column, sticky="ew", padx=(0, 8))
-            if weight:
-                form.columnconfigure(column, weight=weight)
+            button.grid(
+                row=0, column=index, sticky="ew", padx=(0 if index == 0 else 8, 0)
+            )
+            self._method_buttons[code] = button
 
-        self.method_box = ttk.Combobox(
-            form,
-            textvariable=self.method_var,
-            values=self._methods,
-            state="readonly",
-            style="Form.TCombobox",
-            width=14,
+        # ---- method detail -------------------------------------------------
+        detail = ttk.Frame(body, style="Form.TFrame")
+        detail.pack(fill="x", pady=(10, 0))
+
+        # Cash: received auto-filled to the total with live change.
+        cash_frame = ttk.Frame(detail, style="Form.TFrame")
+        cash_frame.columnconfigure(1, weight=1)
+        ttk.Label(cash_frame, text="Cash received (Rs.)", style="Field.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 12)
         )
-        self.method_box.bind("<<ComboboxSelected>>", self._on_method_changed)
-        add_field(0, "Method", self.method_box)
-
-        self.amount_entry = ttk.Entry(form, textvariable=self.amount_var, style="Form.TEntry", width=12)
-        add_field(1, "Amount (Rs.)", self.amount_entry, weight=1)
-
-        self.received_entry = ttk.Entry(form, textvariable=self.received_var, style="Form.TEntry", width=12)
-        add_field(2, "Cash received (Rs.)", self.received_entry, weight=1)
-
-        self.reference_entry = ttk.Entry(form, textvariable=self.reference_var, style="Form.TEntry", width=16)
-        add_field(3, "Reference", self.reference_entry, weight=1)
-
-        ttk.Button(
-            form,
-            text="Add Payment",
-            style="SmallPrimary.TButton",
-            command=self._add_payment,
-            cursor="hand2",
-        ).grid(row=1, column=4, sticky="ew", pady=(0, 0))
-        for entry in (self.amount_entry, self.received_entry, self.reference_entry):
-            entry.bind("<Return>", lambda _event: self._add_payment())
-
-        ttk.Label(
-            body,
-            text="Cash received is optional — leave it blank for exact cash. Credit (Udhaar) is offered only for an active registered customer.",
-            style="Hint.TLabel",
-            wraplength=620,
-            justify="left",
-        ).pack(anchor="w", pady=(5, 0))
-
-        # ---- added payments ------------------------------------------------
-        ttk.Label(body, text="Payments Added", style="Field.TLabel").pack(anchor="w", pady=(10, 3))
-        pay_box = ttk.Frame(body, style="Form.TFrame")
-        pay_box.pack(fill="x")
-        self.payments_tree = ttk.Treeview(
-            pay_box,
-            columns=("method", "amount", "reference", "received", "change"),
-            show="headings",
-            height=4,
-            selectmode="browse",
+        self.received_entry = ttk.Entry(
+            cash_frame, textvariable=self.received_var, style="Form.TEntry", justify="right"
         )
-        for name, text, width, anchor, stretch in (
-            ("method", "Method", 150, "w", True),
-            ("amount", "Amount", 105, "e", False),
-            ("reference", "Reference", 140, "w", True),
-            ("received", "Cash Received", 115, "e", False),
-            ("change", "Change", 95, "e", False),
-        ):
-            self.payments_tree.heading(name, text=text, anchor="w")
-            self.payments_tree.column(name, width=width, anchor=anchor, stretch=stretch)
-        pay_scroll = ttk.Scrollbar(pay_box, orient="vertical", command=self.payments_tree.yview)
-        self.payments_tree.configure(yscrollcommand=pay_scroll.set)
-        self.payments_tree.pack(side="left", fill="x", expand=True)
-        pay_scroll.pack(side="right", fill="y")
-        self.payments_tree.tag_configure("odd", background=COLORS["soft"])
-
-        bottom = ttk.Frame(body, style="Form.TFrame")
-        bottom.pack(fill="x", pady=(8, 0))
-        self.remaining_label = tk.Label(
-            bottom,
+        self.received_entry.grid(row=0, column=1, sticky="ew")
+        self.received_entry.bind("<Return>", lambda _event: self.submit())
+        self.received_var.trace_add("write", lambda *_args: self._update_cash_state())
+        self.change_label = tk.Label(
+            cash_frame,
             text="",
             bg=COLORS["workspace"],
-            font=ui_font(11, "bold"),
+            fg=COLORS["muted"],
+            font=ui_font(10, "bold"),
             anchor="w",
         )
-        self.remaining_label.pack(side="left")
+        self.change_label.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self._detail_frames["cash"] = cash_frame
+
+        # Online: recorded as a bank transfer with an optional reference.
+        online_frame = ttk.Frame(detail, style="Form.TFrame")
+        online_frame.columnconfigure(1, weight=1)
+        ttk.Label(online_frame, text="Reference (optional)", style="Field.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 12)
+        )
+        self.reference_entry = ttk.Entry(
+            online_frame, textvariable=self.reference_var, style="Form.TEntry"
+        )
+        self.reference_entry.grid(row=0, column=1, sticky="ew")
+        self.reference_entry.bind("<Return>", lambda _event: self.submit())
+        ttk.Label(
+            online_frame,
+            text="Record the bank / online transfer or card reference for the receipt.",
+            style="Hint.TLabel",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self._detail_frames["bank"] = online_frame
+
+        # Udhaar: pick an active registered customer (or add a new one).
+        udhaar_frame = ttk.Frame(detail, style="Form.TFrame")
+        udhaar_frame.columnconfigure(0, weight=1)
+        ttk.Label(udhaar_frame, text="Customer (udhaar account)", style="Field.TLabel").grid(
+            row=0, column=0, sticky="w", pady=(0, 3)
+        )
+        customer_row = ttk.Frame(udhaar_frame, style="Form.TFrame")
+        customer_row.grid(row=1, column=0, sticky="ew")
+        customer_row.columnconfigure(0, weight=1)
+        self.customer_box = ttk.Combobox(
+            customer_row,
+            textvariable=self.customer_var,
+            state="readonly",
+            style="Form.TCombobox",
+        )
+        self.customer_box.grid(row=0, column=0, sticky="ew")
+        self.customer_box.bind("<<ComboboxSelected>>", lambda _event: self._update_customer_note())
         ttk.Button(
-            bottom,
-            text="Remove Selected",
-            style="SmallDanger.TButton",
-            command=self._remove_selected,
+            customer_row,
+            text="New Customer",
+            style="SmallGhost.TButton",
+            command=self._new_customer,
             cursor="hand2",
-        ).pack(side="right")
-        self.focus_first(self.amount_entry)
-        self._update_remaining()
+        ).grid(row=0, column=1, padx=(6, 0))
+        tk.Label(
+            udhaar_frame,
+            textvariable=self.customer_note_var,
+            bg=COLORS["workspace"],
+            fg=COLORS["muted"],
+            font=ui_font(9),
+            anchor="w",
+            justify="left",
+            wraplength=520,
+        ).grid(row=2, column=0, sticky="w", pady=(6, 0))
+        self._detail_frames["credit"] = udhaar_frame
+
+        self._load_customers()
+        self._select_method("cash")
+        self.focus_first(self.received_entry)
 
     # ----------------------------------------------------------------- actions
-    def _on_method_changed(self, _event: object = None) -> None:
-        code = self._method_map.get(self.method_var.get())
-        if code == "cash":
-            self.received_entry.configure(state="normal")
-        else:
-            self.received_entry.configure(state="disabled")
-            self.received_var.set("")
-
-    def _update_remaining(self) -> None:
-        if self._remaining > 0:
-            self.remaining_label.configure(
-                text=f"Remaining: {self._money(self._remaining)}", fg=COLORS["error"]
+    def _select_method(self, code: str) -> None:
+        self.method_var.set(code)
+        for key, button in self._method_buttons.items():
+            selected = key == code
+            button.configure(
+                bg=COLORS["primary"] if selected else COLORS["soft"],
+                fg="white" if selected else COLORS["text"],
+                activebackground=COLORS["primary_hover"] if selected else COLORS["sidebar_selected"],
+                activeforeground="white" if selected else COLORS["sidebar_selected_text"],
             )
-        else:
-            self.remaining_label.configure(
-                text="Fully paid — ready to complete the sale.", fg=COLORS["success"]
-            )
-
-    def _refresh_tree(self) -> None:
-        self.payments_tree.delete(*self.payments_tree.get_children())
-        for index, payment in enumerate(self._payments):
-            if payment.method == "cash":
-                received = payment.received_paisa if payment.received_paisa is not None else payment.amount_paisa
-                change = received - payment.amount_paisa
+        for key, frame in self._detail_frames.items():
+            if key == code:
+                frame.pack(fill="x")
             else:
-                received = None
-                change = 0
-            self.payments_tree.insert(
-                "",
-                "end",
-                iid=str(index),
-                values=(
-                    {"cash": "Cash", "card": "Card", "bank": "Bank Transfer", "credit": "Credit (Udhaar)"}.get(
-                        payment.method, payment.method.title()
-                    ),
-                    self._money(payment.amount_paisa),
-                    payment.reference or "—",
-                    self._money(received) if received is not None else "—",
-                    self._money(change),
-                ),
-                tags=("odd",) if index % 2 else (),
-            )
-        self._update_remaining()
+                frame.pack_forget()
+        if code == "cash":
+            self._update_cash_state()
+        self.set_error("")
 
-    def _add_payment(self) -> None:
+    def _update_cash_state(self) -> None:
+        if not hasattr(self, "change_label") or not self.change_label.winfo_exists():
+            return
+        text = self.received_var.get().strip()
+        if not text:
+            self.change_label.configure(
+                text="Enter the cash received from the customer.", fg=COLORS["muted"]
+            )
+            return
         try:
-            method_label = self.method_var.get()
-            code = self._method_map.get(method_label)
-            if code is None:
-                raise ForgeError("Select a valid payment method.")
-            amount = parse_money(self.amount_var.get(), "payment amount")
-            if amount <= 0:
-                raise ForgeError("Payment amount must be greater than zero.")
-            if amount > self._remaining:
-                raise ForgeError(
-                    f"Amount cannot be more than the remaining balance of {self._money(self._remaining)}."
-                )
-            received: int | None = None
-            if code == "cash":
-                received_text = self.received_var.get().strip()
-                if received_text:
-                    received = parse_money(received_text, "cash received")
-                    if received < amount:
-                        raise ForgeError("Cash received cannot be less than the payment amount.")
+            received = parse_money(text, "cash received")
         except ForgeError as exc:
+            self.change_label.configure(text=str(exc), fg=COLORS["error"])
+            return
+        if received < self._total:
+            short = self._total - received
+            self.change_label.configure(
+                text=f"Short by {self._money(short)}", fg=COLORS["error"]
+            )
+        else:
+            change = received - self._total
+            self.change_label.configure(
+                text=f"Change to give: {self._money(change)}", fg=COLORS["success"]
+            )
+
+    def _load_customers(self, select_id: int | None = None) -> Customer | None:
+        try:
+            customers = self._services.customers.list_customers()
+        except ForgeError as exc:
+            customers = []
             self.set_error(str(exc))
-            return
+        eligible = [c for c in customers if c.is_active and not c.is_default]
+        self._customers = eligible
+        labels = [self._customer_label(c) for c in eligible]
+        self._customer_by_label = dict(zip(labels, eligible))
+        if hasattr(self, "customer_box"):
+            self.customer_box.configure(values=tuple(labels))
+        preferred = select_id if select_id is not None else self.order.customer_id
+        selected = next((c for c in eligible if c.id == preferred), None)
+        if selected is not None:
+            self.customer_var.set(self._customer_label(selected))
+        else:
+            self.customer_var.set("")
+        self._update_customer_note()
+        return selected
 
-        self._payments.append(
-            PaymentInput(
-                method=code,
-                amount_paisa=amount,
-                reference=self.reference_var.get().strip(),
-                received_paisa=received,
+    def _update_customer_note(self) -> None:
+        selected = self._customer_by_label.get(self.customer_var.get())
+        if selected is not None:
+            self.customer_note_var.set(
+                f"Current udhaar balance: {self._money(selected.balance_paisa)}. "
+                "The full total will be added to this customer's ledger."
             )
-        )
-        self._remaining -= amount
-        self._refresh_tree()
-        self.reference_var.set("")
-        self.received_var.set("")
-        self.amount_var.set(format_amount(self._remaining) if self._remaining > 0 else "")
-        self.set_error("")
+        elif not self._customers:
+            self.customer_note_var.set(
+                "No registered customers yet — click New Customer to add one for this udhaar sale."
+            )
+        else:
+            self.customer_note_var.set(
+                "Choose the customer who will pay on udhaar (credit)."
+            )
 
-    def _remove_selected(self) -> None:
-        selection = self.payments_tree.selection()
-        if not selection:
-            self.set_error("Select a payment to remove.")
+    def _new_customer(self) -> None:
+        created = QuickCustomerDialog.show(self, services=self._services, user=self._user)
+        if created is None:
             return
-        index = int(selection[0])
-        if 0 <= index < len(self._payments):
-            self._payments.pop(index)
-        self._remaining = self._total - sum(payment.amount_paisa for payment in self._payments)
-        self.amount_var.set(format_amount(self._remaining) if self._remaining > 0 else "")
-        self._refresh_tree()
-        self.set_error("")
+        customer = self._load_customers(select_id=getattr(created, "id", None))
+        if customer is not None and hasattr(self, "customer_box"):
+            self.customer_var.set(self._customer_label(customer))
+            self._update_customer_note()
 
+    # -------------------------------------------------------------------- save
     def on_save(self) -> object:
-        if self._remaining != 0:
-            raise ForgeError(
-                f"Remaining balance of {self._money(self._remaining)} must be paid before completing the sale."
+        method = self.method_var.get()
+        payments: list[PaymentInput] = []
+        customer_id: int | None = None
+        if method == "cash":
+            received = parse_money(self.received_var.get(), "cash received")
+            if received < self._total:
+                raise ForgeError(
+                    f"Cash received cannot be less than the total due of {self._money(self._total)}."
+                )
+            payments.append(
+                PaymentInput("cash", self._total, received_paisa=received)
             )
-        if self._total > 0 and not self._payments:
-            raise ForgeError("Add at least one payment before completing the sale.")
-        return self._services.orders.checkout(self._user, self.order.id, list(self._payments))
+        elif method == "bank":
+            payments.append(
+                PaymentInput("bank", self._total, reference=self.reference_var.get().strip())
+            )
+        elif method == "credit":
+            customer = self._customer_by_label.get(self.customer_var.get())
+            if customer is None:
+                raise ForgeError("Choose a customer for the Udhaar sale, or add a new one.")
+            customer_id = customer.id
+            payments.append(PaymentInput("credit", self._total))
+        else:
+            raise ForgeError("Choose Cash, Online or Udhaar.")
+        return self._services.orders.checkout(
+            self._user, self.order.id, payments, customer_id=customer_id
+        )
 
 
 # ------------------------------------------------------------------- POS page
@@ -373,7 +639,6 @@ class POSPage(BasePage):
         self.customers: list[Customer] = []
         self.customer_id: int | None = None
         self._customer_by_label: dict[str, Customer] = {}
-        self._table_by_name: dict[str, TableInfo] = {}
         self._all_products: list[Product] = []
         self._category_map: dict[str, int] = {}
         self.cart: list[_CartLine] = []
@@ -383,15 +648,17 @@ class POSPage(BasePage):
         self._parsed_delivery = 0
         self._loading = False
         self._search_placeholder = True
+        self._fullscreen = True
         settings = self.services.settings.get_all()
         self._tax_enabled = settings.get("tax_enabled") == "1"
+        self._symbol = settings.get("currency_symbol") or "Rs."
 
         # ---- variables -----------------------------------------------------
         self.search_var = tk.StringVar(value=SEARCH_PLACEHOLDER)
         self.category_var = tk.StringVar(value=ALL_CATEGORIES)
         self.ref_var = tk.StringVar(value="New Order")
         self.type_chip_var = tk.StringVar(value="Takeaway")
-        self.table_var = tk.StringVar()
+        self.table_var = tk.StringVar(value="—")
         self.customer_var = tk.StringVar(value="Walk-in Customer")
         self.name_var = tk.StringVar()
         self.phone_var = tk.StringVar()
@@ -408,11 +675,11 @@ class POSPage(BasePage):
 
         # ---- layout --------------------------------------------------------
         outer = ttk.Frame(self, style="App.TFrame")
-        outer.pack(fill="both", expand=True, padx=10, pady=10)
+        outer.pack(fill="both", expand=True, padx=8, pady=8)
         outer.rowconfigure(0, weight=1)
         outer.columnconfigure(0, minsize=152)
         outer.columnconfigure(1, weight=1)
-        outer.columnconfigure(2, minsize=366)
+        outer.columnconfigure(2, minsize=372)
 
         self._build_rail(outer)
         self._build_catalog(outer)
@@ -422,6 +689,8 @@ class POSPage(BasePage):
         self._load_customers()
         self._refresh_catalog()
         self._reset_new_order(reload_catalog=False)
+        # POS uses the whole window: hide the shell header and navigation bar.
+        self.shell.set_chrome_visible(False)
         if edit_order_id is not None:
             self.after_idle(lambda: self._load_order(edit_order_id))
 
@@ -453,12 +722,25 @@ class POSPage(BasePage):
 
         tk.Label(
             inner, text="DINE-IN TABLE", bg=COLORS["workspace"], fg=COLORS["muted"], font=ui_font(8, "bold")
-        ).pack(anchor="w", pady=(8, 3))
-        self.table_box = ttk.Combobox(
-            inner, textvariable=self.table_var, values=(), state="disabled", style="Form.TCombobox", width=13
+        ).pack(anchor="w", pady=(8, 2))
+        self.table_value_label = tk.Label(
+            inner,
+            textvariable=self.table_var,
+            bg=COLORS["workspace"],
+            fg=COLORS["text"],
+            font=ui_font(13, "bold"),
+            anchor="w",
         )
-        self.table_box.pack(fill="x")
-        self.table_box.bind("<<ComboboxSelected>>", self._on_table_selected)
+        self.table_value_label.pack(fill="x")
+        self.change_table_button = ttk.Button(
+            inner,
+            text="Change Table",
+            style="SmallGhost.TButton",
+            command=self._choose_table,
+            cursor="hand2",
+            state="disabled",
+        )
+        self.change_table_button.pack(fill="x", pady=(4, 0))
         self.table_hint = ttk.Label(
             inner, text="Switch to Dine-in to assign a table.", style="Hint.TLabel", wraplength=124, justify="left"
         )
@@ -485,9 +767,18 @@ class POSPage(BasePage):
                 cursor="hand2",
             ).pack(fill="x", pady=(0, 5))
 
+        self.fullscreen_button = ttk.Button(
+            inner,
+            text="Exit Full Screen",
+            style="SmallGhost.TButton",
+            command=self._toggle_fullscreen,
+            cursor="hand2",
+        )
+        self.fullscreen_button.pack(fill="x", pady=(2, 5))
+
         tk.Label(
             inner,
-            text="Stock is checked when the order is held and deducted only when payment completes.",
+            text="Stock is checked when the order is saved and deducted only when payment completes.",
             bg=COLORS["workspace"],
             fg=COLORS["muted"],
             font=ui_font(8),
@@ -531,7 +822,7 @@ class POSPage(BasePage):
         for column in range(3):
             self.grid_frame.columnconfigure(column, weight=1, uniform="prod")
         self.grid_frame.bind("<Configure>", lambda _event: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas.bind("<Configure>", lambda event: self.canvas.itemconfigure(self._grid_window, width=event.width))
+        self.canvas.bind("<Configure>", self._on_canvas_resize)
         self.bind_all("<MouseWheel>", self._on_mousewheel, add="+")
 
         ttk.Label(center, textvariable=self.catalog_status_var, style="Hint.TLabel").grid(
@@ -767,26 +1058,46 @@ class POSPage(BasePage):
             products.append(product)
         return products
 
+    def _on_canvas_resize(self, event: tk.Event) -> None:
+        try:
+            self.canvas.itemconfigure(self._grid_window, width=event.width)
+        except tk.TclError:
+            return
+        wrap = max(120, event.width // 3 - 30)
+        for child in self.grid_frame.winfo_children():
+            if isinstance(child, tk.Button):
+                try:
+                    child.configure(wraplength=wrap)
+                except tk.TclError:
+                    pass
+
     def _render_products(self) -> None:
         if not hasattr(self, "grid_frame"):
             return
         for child in self.grid_frame.winfo_children():
             child.destroy()
         products = self._filtered_products()
+        try:
+            canvas_width = self.canvas.winfo_width()
+        except tk.TclError:
+            canvas_width = 0
+        if canvas_width <= 1:
+            canvas_width = 900
+        wrap = max(120, canvas_width // 3 - 30)
         for index, product in enumerate(products):
             row, column = divmod(index, 3)
-            out_of_stock = product.stock_quantity <= 0
-            stock_text = "Out of stock" if out_of_stock else f"Stock {product.stock_quantity}"
+            out_of_stock = not product.in_stock
+            stock_text = product.stock_label
             text = f"{product.name}\n{self.money(product.price_paisa)}  ·  {stock_text}"
             button = tk.Button(
                 self.grid_frame,
                 text=text,
-                font=ui_font(9),
+                font=ui_font(11, "bold"),
                 anchor="w",
                 justify="left",
-                padx=8,
-                pady=7,
-                wraplength=180,
+                padx=11,
+                pady=16,
+                wraplength=wrap,
                 relief="solid",
                 bd=1,
                 cursor="arrow" if out_of_stock else "hand2",
@@ -798,7 +1109,7 @@ class POSPage(BasePage):
                 activeforeground=COLORS["sidebar_selected_text"],
                 command=lambda pid=product.id: self._add_product(pid),
             )
-            button.grid(row=row, column=column, sticky="nsew", padx=3, pady=3)
+            button.grid(row=row, column=column, sticky="nsew", padx=4, pady=4)
         self.grid_frame.update_idletasks()
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
         self.canvas.yview_moveto(0)
@@ -874,11 +1185,33 @@ class POSPage(BasePage):
 
     # --------------------------------------------------------------- type ops
     def _on_type_clicked(self, kind: str) -> None:
+        if kind == "dine_in":
+            self._choose_table()
+            return
         if kind == self.order_type:
             return
         self._set_order_type(kind)
 
-    def _set_order_type(self, kind: str) -> None:
+    def _toggle_fullscreen(self) -> None:
+        self._fullscreen = not self._fullscreen
+        self.shell.set_chrome_visible(not self._fullscreen)
+        self.fullscreen_button.configure(
+            text="Exit Full Screen" if self._fullscreen else "Full Screen"
+        )
+
+    def _apply_selected_table(self, table: TableInfo | None) -> None:
+        self.table_id = table.id if table is not None else None
+        self.table_var.set(table.name if table is not None else "—")
+
+    def _update_hold_button(self) -> None:
+        if self.order is not None:
+            self.hold_button.configure(text="Update Order")
+        elif self.order_type == "dine_in":
+            self.hold_button.configure(text="Save Order")
+        else:
+            self.hold_button.configure(text="Hold Order")
+
+    def _set_order_type(self, kind: str, *, table: TableInfo | None = None) -> None:
         if kind not in ORDER_TYPE_LABELS:
             return
         self.order_type = kind
@@ -892,16 +1225,22 @@ class POSPage(BasePage):
             )
         self.type_chip_var.set(ORDER_TYPE_LABELS[kind])
 
-        # Switching types always clears the table and delivery fields.
-        self.table_id = None
-        self.table_var.set("")
+        # Switching types clears the table and delivery fields; a table chosen
+        # in the picker is applied right after.
+        self._apply_selected_table(None)
         self._clear_delivery_fields()
         if kind == "dine_in":
-            self.table_box.configure(state="readonly")
-            self.table_hint.configure(text="Choose a table. Occupied tables open their running order.")
             self._load_tables()
+            self.change_table_button.configure(state="normal")
+            if table is not None:
+                self._apply_selected_table(table)
+                self.table_hint.configure(text="Change the table with the button above.")
+            else:
+                self.table_hint.configure(
+                    text="Choose a table. Occupied tables open their running order."
+                )
         else:
-            self.table_box.configure(state="disabled")
+            self.change_table_button.configure(state="disabled")
             self.table_hint.configure(text="Switch to Dine-in to assign a table.")
 
         if kind == "delivery":
@@ -924,6 +1263,7 @@ class POSPage(BasePage):
             else:
                 label_widget.grid_remove()
                 value_widget.grid_remove()
+        self._update_hold_button()
         self._recalc()
 
     # -------------------------------------------------------------- table ops
@@ -933,37 +1273,31 @@ class POSPage(BasePage):
         except ForgeError as exc:
             self.tables = []
             self._set_cart_status(str(exc), error=True)
-        self._table_by_name = {table.name: table for table in self.tables}
-        self.table_box.configure(values=tuple(self._table_by_name))
-        if self.table_id is not None:
-            match = next((table for table in self.tables if table.id == self.table_id), None)
-            self.table_var.set(match.name if match is not None else "")
-            if match is None:
-                self.table_id = None
-        else:
-            self.table_var.set("")
 
-    def _on_table_selected(self, _event: object = None) -> None:
+    def _choose_table(self) -> None:
         if self._loading:
             return
-        table = self._table_by_name.get(self.table_var.get())
-        if table is None:
-            self.table_id = None
-            return
-        if table.is_occupied:
-            if table.open_order_id is not None and messagebox.askyesno(
-                "Open Existing Order",
-                f"Table {table.name} already has an open order ({table.open_order_no}).\n\n"
-                f"Open {table.open_order_no} instead?",
+        self._load_tables()
+        choice = TablePickerDialog.show(
+            self, tables=self.tables, current_table_id=self.table_id
+        )
+        if not isinstance(choice, TableInfo):
+            return  # Cancelled: keep the current order type and table.
+        if choice.is_occupied and choice.open_order_id is not None:
+            if self.cart and not messagebox.askyesno(
+                "Open Running Order",
+                f"Table {choice.name} already has an open order ({choice.open_order_no}).\n\n"
+                f"Open {choice.open_order_no} and replace the current cart?",
                 parent=self,
             ):
-                self._load_order(table.open_order_id)
-            else:
-                self.table_var.set("")
-                self.table_id = None
+                return
+            self._load_order(choice.open_order_id)
+            self._set_cart_status(
+                f"Opened the running order for Table {choice.name}.", ok=True
+            )
             return
-        self.table_id = table.id
-        self._set_cart_status(f"Table {table.name} selected for this dine-in order.")
+        self._set_order_type("dine_in", table=choice)
+        self._set_cart_status(f"Table {choice.name} selected for this dine-in order.", ok=True)
 
     # --------------------------------------------------------------- cart ops
     def _recalc(self) -> None:
@@ -1064,15 +1398,16 @@ class POSPage(BasePage):
         product = next((item for item in self._all_products if item.id == product_id), None)
         if product is None:
             return
-        if product.stock_quantity <= 0:
-            self._set_cart_status(f"{product.name} is out of stock.", error=True)
-            return
-        in_cart = sum(line.quantity for line in self.cart if line.product_id == product_id)
-        if in_cart + 1 > product.stock_quantity:
-            self._set_cart_status(
-                f"Only {product.stock_quantity} in stock for {product.name}.", error=True
-            )
-            return
+        if not product.made_to_order:
+            if product.stock_quantity <= 0:
+                self._set_cart_status(f"{product.name} is out of stock.", error=True)
+                return
+            in_cart = sum(line.quantity for line in self.cart if line.product_id == product_id)
+            if in_cart + 1 > product.stock_quantity:
+                self._set_cart_status(
+                    f"Only {product.stock_quantity} in stock for {product.name}.", error=True
+                )
+                return
         existing = next(
             (line for line in self.cart if line.product_id == product_id and line.notes == ""), None
         )
@@ -1107,12 +1442,13 @@ class POSPage(BasePage):
                     f"{line.name} is no longer available on the menu. Remove it from the order.", error=True
                 )
                 return
-            in_cart = sum(item.quantity for item in self.cart if item.product_id == line.product_id)
-            if in_cart + 1 > product.stock_quantity:
-                self._set_cart_status(
-                    f"Only {product.stock_quantity} in stock for {line.name}.", error=True
-                )
-                return
+            if not product.made_to_order:
+                in_cart = sum(item.quantity for item in self.cart if item.product_id == line.product_id)
+                if in_cart + 1 > product.stock_quantity:
+                    self._set_cart_status(
+                        f"Only {product.stock_quantity} in stock for {line.name}.", error=True
+                    )
+                    return
             line.quantity += 1
             target: int | None = index
         else:
@@ -1156,7 +1492,6 @@ class POSPage(BasePage):
         self.cart = []
         self.discount_var.set("")
         self.ref_var.set("New Order")
-        self.hold_button.configure(text="Hold Order")
         self._set_order_type("takeaway")
         self._select_walk_in()
         self._render_cart()
@@ -1192,8 +1527,8 @@ class POSPage(BasePage):
         if order.order_type == "dine_in" and order.table_id is not None:
             match = next((table for table in self.tables if table.id == order.table_id), None)
             if match is not None:
-                self.table_id = match.id
-                self.table_var.set(match.name)
+                self._apply_selected_table(match)
+                self.table_hint.configure(text="Change the table with the button above.")
 
         inactive_customer = False
         if order.customer_id is not None:
@@ -1214,7 +1549,6 @@ class POSPage(BasePage):
             self.delivery_charge_var.set(format_amount(order.delivery_charge_paisa) if order.delivery_charge_paisa else "")
         self.discount_var.set(format_amount(order.discount_paisa) if order.discount_paisa else "")
         self.ref_var.set(order.order_no or order.display_ref)
-        self.hold_button.configure(text="Update Order")
         self._render_cart()
         self._recalc()
         if inactive_customer:
@@ -1223,7 +1557,7 @@ class POSPage(BasePage):
             )
         elif self._quote is not None:
             self._set_cart_status(
-                f"Editing order {order.order_no}. Hold to keep it open, or Checkout to take payment."
+                f"Editing order {order.order_no}. Update it to keep it open, or Checkout to take payment."
             )
 
     def _build_cart_items(self) -> list[CartItemInput]:
@@ -1264,9 +1598,40 @@ class POSPage(BasePage):
             return
         self._reset_new_order()
         self.shell.refresh_shift_status()
+        if saved.order_type == "dine_in":
+            self._set_cart_status(
+                f"Order {saved.order_no} {'updated' if was_editing else 'saved'}"
+                f" for Table {saved.table_name or '—'}.",
+                ok=True,
+            )
+            choice = DineInSavedDialog.show(
+                self,
+                order=saved,
+                updated=was_editing,
+                symbol=self._symbol,
+            )
+            if choice == "print":
+                result = KitchenSlipDialog.show(
+                    self,
+                    order=saved,
+                    services=self.services,
+                    user=self.user,
+                    is_reprint=False,
+                )
+                self._handle_kitchen_print_result(saved, result)
+            return
         self._set_cart_status(
             f"Order {saved.order_no} {'updated' if was_editing else 'held'} — ready for a new order.", ok=True
         )
+
+    def _handle_kitchen_print_result(self, order: Order, result: object) -> None:
+        if result == "settings":
+            self.shell.open_page("settings")
+            return
+        if result is None:
+            return
+        message, is_error = kitchen_print_status(order, result)
+        self._set_cart_status(message, error=is_error, ok=not is_error)
 
     def _on_checkout(self) -> None:
         if not self.cart:
