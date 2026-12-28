@@ -9,13 +9,15 @@ Windows business software. Everything runs offline on one computer — no server
 internet connection and no cloud account are required.
 
 > **Current release — v1.0.0**
-> Complete offline restaurant workspace: POS order entry and checkout, printing
+> Complete offline restaurant workspace: full-screen POS with a dine-in table picker,
+> save-first kitchen-slip flow and simple Cash / Online / Udhaar checkout, printing
 > (customer receipts, kitchen slips, purchase vouchers, reports), open orders, sales
-> history with reopen/void, products & categories, suppliers, purchases, stock,
-> expenses, customers, customer udhaar and employee advances, 20 reports with
-> CSV/PDF/Excel export, register shifts, users & roles, settings, scheduled backups /
-> restore / software reset, and machine-bound activation with e-mailed OTP.
-> Ships with a Windows installer and a portable zip.
+> history with reopen/void, products & categories including made-to-order items,
+> suppliers, purchases, stock, quick expenses, customers, customer udhaar and employee
+> advance ledgers, dashboard and report charts, 20 reports with CSV/PDF/Excel export,
+> register shifts, users & roles, settings, scheduled backups / restore / software reset,
+> and machine-bound activation with e-mailed OTP. Ships with a Windows installer and a
+> portable zip.
 
 ---
 
@@ -37,20 +39,33 @@ copied to another computer (Send OTP → 6-digit code e-mailed to the owner → 
 
 ## Feature highlights
 
-- **POS & checkout** — product grid with search and category filter, Takeaway /
-  Delivery / Dine-in, table selection with occupied-table recall, customer picker,
-  discounts, hold / edit / recall orders, split payments (cash, card, bank transfer,
-  credit/udhaar), change calculation and print choice on every sale.
-- **Printing** — customer receipt, kitchen slip, purchase voucher, report print and
-  test page. Raw ESC/POS output spooled directly to Windows printers, 58 mm or 80 mm
-  layout, reprints marked `*** REPRINT ***`. With no printer selected the text is
-  shown as a preview and the job is logged; a printer failure never loses a sale.
+- **POS & checkout** — full-screen workspace (header and navigation hidden, with an
+  **Exit Full Screen** toggle), large product tiles with search and category filter,
+  Takeaway / Delivery / Dine-in, a dine-in table picker (type a number such as `3` or
+  `T-03`, or click a table tile; occupied tables open their running order), save-first
+  dine-in flow (saved order popup offers **Print Kitchen Slip** or **New Order**),
+  customer picker, discounts, hold / edit / recall orders, and a simple checkout popup
+  with **Cash** (received amount auto-filled, live change), **Online** and **Udhaar**
+  (choose or quickly add the customer).
+- **Made-to-order products** — mark items such as pizzas as *Made to order*; they skip
+  stock tracking, stock checks and stock reports while still selling normally on POS.
+- **Printing** — customer receipt, kitchen slip (on sale completion, or for a saved
+  open/dine-in order before payment), purchase voucher, report print and test page.
+  Raw ESC/POS output spooled directly to Windows printers, 58 mm or 80 mm layout,
+  reprints marked `*** REPRINT ***`. With no printer selected the text is shown as a
+  preview and the job is logged; a printer failure never loses a sale.
 - **Purchases, suppliers, stock & expenses** — supplier directory, stock purchases
   (linked products or free-text items) that raise stock in one transaction, purchase
-  voids that reverse stock, supplier payables, and business expense recording.
-- **Udhaar** — customer credit ledger (credit sales, payments, adjustments) and
-  employee advance ledger (advances, repayments, adjustments). Balances are derived
-  from ledger entries and never overwritten.
+  voids that reverse stock, supplier payables, business expense recording, and a quick
+  **Add Expense** action on the Dashboard, POS rail and Purchases page.
+- **Dashboard & report charts** — the Dashboard shows a 7-day sales line chart, a
+  today's payment-mix donut and a top-products bar chart; Reports draws a chart above
+  the preview for reports with a chartable series (bar, line, horizontal bar or donut).
+- **Udhaar & ledgers** — customer credit ledger (credit sales, payments, adjustments)
+  and employee advance ledger (advances, repayments, adjustments), plus read-only
+  **View Ledger** dialogs from the Customers and Users & Roles pages so every customer
+  and employee account has its own ledger. Balances are derived from ledger entries and
+  never overwritten; inactive accounts are shown by default in the Udhaar lists.
 - **Sales history & correction** — filter completed invoices, inspect items and
   payments, reprint receipts/kitchen slips, **reopen** a sale back onto the POS for
   editing, or **void** it with a mandatory reason. Reversal restores stock, refunds
@@ -93,7 +108,7 @@ copied to another computer (Send OTP → 6-digit code e-mailed to the owner → 
 | Backups | SQLite online backup API + `shutil` | Consistent live backups and restore |
 | Activation | Hardware fingerprint + Gmail SMTP (`smtplib`) | E-mailed OTP on copied installs |
 | Packaging | PyInstaller (onedir) + Inno Setup 6 | `.exe` folder, portable zip, installer |
-| Testing | pytest | 284 service and core tests |
+| Testing | pytest | 301 service, core and helper tests |
 | Icons / demo tooling | Pillow (not required at runtime) | Brand icon and demo video frames |
 
 Runtime exports use ReportLab and OpenPyXL lazily, so the app starts even before those
@@ -219,7 +234,9 @@ After sign-in the workspace shows a slim two-row top header instead of a sidebar
   a ticking clock and **Logout**.
 - **Row 2** — a dark horizontal navigation bar with only the modules the signed-in
   user's permissions allow.
-- **Body** — the selected page, fully expanded.
+- **Body** — the selected page, fully expanded. **POS opens full screen**: the header
+  and navigation bar are hidden so the product grid, rail and cart use the whole
+  window; **Exit Full Screen** / **Full Screen** on the POS rail toggles them back.
 
 Opening a page the role does not permit shows a "Page unavailable" card instead of
 the page. A role with no modules gets a "No modules assigned" message. A 30-second
@@ -228,17 +245,17 @@ register/dashboard pages when something changes behind the user.
 
 | Nav item | Permission | What it does |
 |---|---|---|
-| **Dashboard** | `dashboard.view` | Today's sales, register state, open orders, table status, stock alerts, payment mix, udhaar outstanding, recent sales and quick actions |
-| **POS** | `pos.use` | Product grid with search/category filter, Takeaway / Delivery / Dine-in, customer picker, cart, discounts, hold/edit/open orders, checkout and payment |
+| **Dashboard** | `dashboard.view` | Today's sales, register state, open orders, table status, stock alerts, payment mix, udhaar outstanding, **sales / payment-mix / top-products charts**, recent sales and quick actions (including **Add Expense**) |
+| **POS** | `pos.use` | Full-screen product tiles with search/category filter, Takeaway / Delivery / Dine-in, table picker, customer picker, cart, discounts, hold/edit/open orders, save-first dine-in kitchen slip flow, simple checkout and payment |
 | **Orders** | `orders.manage` | Open orders with type filter, open in POS, cancel with mandatory reason, recent completed sales |
 | **Sales** | `sales.view` | Completed invoices with date/type/search filters and totals; sale details with items, payments, **Reprint**, **Reopen for Edit** and **Void Sale** |
-| **Products** | `products.manage` | Products and categories: add/edit/deactivate, SKU, price, stock, description; stock edits write inventory movements |
-| **Purchases** | `purchases.manage` | Tabs for **Purchases** (new purchase, view/print voucher, void), **Suppliers** (add/edit/deactivate, balances) and **Expenses** (record business expenses) |
-| **Customers** | `customers.manage` | Registered customer directory with add/edit/deactivate, phone, address, notes and udhaar balance |
-| **Udhaar** | `udhaar.manage` | Tabs for **Customer Udhaar** and **Employee Advances**: ledgers, receive payment / record advance / repayment / adjustments |
-| **Reports** | `reports.view` | 20 reports with filters, on-screen preview, **Print** and **Export…** (CSV, PDF, Excel) |
+| **Products** | `products.manage` | Products and categories: add/edit/deactivate, SKU, price, stock, description, **Made to order** flag; stock edits write inventory movements |
+| **Purchases** | `purchases.manage` | Tabs for **Purchases** (new purchase, view/print voucher, void), **Suppliers** (add/edit/deactivate, balances) and **Expenses** (quick Add Expense and record business expenses) |
+| **Customers** | `customers.manage` | Registered customer directory with add/edit/deactivate, phone, address, notes, udhaar balance and **View Ledger** |
+| **Udhaar** | `udhaar.manage` | Tabs for **Customer Udhaar** and **Employee Advances**: ledgers, receive payment / record advance / repayment / adjustments; inactive accounts included by default |
+| **Reports** | `reports.view` | 20 reports with filters, on-screen preview, **chart panel** for chartable series, **Print** and **Export…** (CSV, PDF, Excel) |
 | **Register** | `shifts.manage` | Open/close shifts, expected vs counted cash, variance note, cash movements in the shift, shift history, auto-close rule display |
-| **Users & Roles** | `users.manage` | Staff accounts, role assignment, activate/deactivate, password reset |
+| **Users & Roles** | `users.manage` | Staff accounts, role assignment, activate/deactivate, password reset and **View Ledger** (employee advance ledger) |
 | **Settings** | `settings.manage` | Restaurant profile, receipt/currency, tax, register closing, printing, backups & restore, software reset, security & activation |
 
 Additional permissions: `sales.void` (reopen/void completed sales) and `reports.view`.
@@ -260,17 +277,34 @@ Seeded roles (migration 003 grants the expansion permissions):
 ### Dashboard
 Today's completed sales, order count, register state, open-order count, active tables,
 low/out-of-stock products, payment mix, udhaar outstanding and recent sales, with
-quick actions to open the register, start a POS order or jump to open orders.
+quick actions to open the register, start a POS order, jump to open orders or record
+an expense. Three chart cards sit above recent sales: **Last 7 Days Sales** (line),
+**Today's Payment Mix** (donut) and **Top Products Today** (horizontal bar).
 
 ### POS and payments
+- POS opens **full screen** with the shell header and navigation hidden; use **Exit
+  Full Screen** / **Full Screen** on the left rail to toggle. Products are large 3-column
+  tiles with search and category filter; made-to-order products show *Made to order* and
+  can be added freely.
 - Opens on **Takeaway**. **Delivery** collects name, phone, address and delivery charge
-  (auto-filled from a selected registered customer); **Dine-in** selects a free table
-  and recalls the active order when an occupied table is chosen.
-- Clicking a product adds it to the cart; quantity +/−, remove line, notes, fixed or
+  (auto-filled from a selected registered customer). **Dine-in** opens the **table
+  picker**: type a table number (`3`, `T-3`, `Table 03` all match `T-03`) or click a
+  table tile (Free / Occupied). Choosing an occupied table opens its running order;
+  cancelling leaves the current order type and table unchanged. The rail shows the
+  selected table and a **Change Table** button.
+- Clicking a product adds it to the cart; quantity +/−, remove line, fixed or
   percentage discount (within limits), live subtotal/discount/delivery/tax/total.
-- **Payment dialog**: cash (with received amount and change), card, bank transfer and
-  credit (udhaar, for a registered non-walk-in customer). Split payments are allowed
-  as long as the remaining balance reaches zero.
+- **Dine-in save flow**: the save button reads **Save Order** (or **Update Order** when
+  editing). Saving a dine-in order first stores it, then a popup offers **Print Kitchen
+  Slip** (opens the styled kitchen-slip preview dialog, with **Change Printers** for
+  users who can manage settings and a **Print** button) or **New Order**. The order
+  stays open until payment is taken.
+- **Checkout popup**: total due and three large buttons — **Cash** (cash received
+  pre-filled to the total, with live *Change to give* / *Short by*), **Online**
+  (optional transfer reference) and **Udhaar** (choose an active registered customer
+  from the list, see their current balance, or add one with **New Customer**). The sale
+  completes with `checkout(..., customer_id=...)`; the POS still keeps the underlying
+  service's split-payment support.
 - After completing a sale, the **Sale Complete** dialog shows the invoice summary, a
   print choice (**Do not print / Customer receipt / Kitchen slip / Both** — default
   from settings), a live text preview of exactly what the printer would receive, a
@@ -283,7 +317,10 @@ quick actions to open the register, start a POS order or jump to open orders.
   customer, cashier, items with quantity × rate, notes, subtotal, discount, delivery
   charge, tax, total, payments, change, udhaar due and receipt footer.
 - Kitchen slip lists order number, type, table/customer, items and notes (prices are
-  optional via the "Show prices on kitchen slips" setting).
+  optional via the "Show prices on kitchen slips" setting). `PrintService.print_kitchen_slip`
+  prints a slip for a saved open order (first print needs `pos.use`; reprints need
+  `sales.view`); cancelled orders are rejected. The outcome is logged as
+  `printed` / `preview` / `failed` in `print_jobs`.
 - Raw ESC/POS bytes are sent to the selected Windows printer; no printer configured
   means preview-only. Every attempt is written to `print_jobs`; failures are audited
   and never interrupt the sale. Reprints are clearly marked as reprints.
@@ -306,6 +343,10 @@ quick actions to open the register, start a POS order or jump to open orders.
 ### Products, categories and stock
 - Product and category CRUD with activate/deactivate, duplicate-SKU protection,
   sorting order and price ≥ 0.
+- **Made to order** (migration 004 `products.made_to_order`): tick this for items such
+  as pizzas. Made-to-order products always have stock 0 and are skipped by stock checks,
+  stock deduction/restoration, stock filters/reports and purchases; they remain sellable
+  on POS without a stock limit.
 - Stock is a quantity on the product. Direct stock edits in the product dialog write an
   `inventory_movements` adjustment row; sales deduct stock and purchases add stock in
   the same transaction as the order/purchase. Out-of-stock products are disabled in POS.
@@ -319,22 +360,31 @@ quick actions to open the register, start a POS order or jump to open orders.
   `inventory_movements` (`purchase`) and records payables for credit purchases;
   voiding requires a reason and reverses stock (never below zero) and payables.
 - **Expenses**: category, description, amount, paid from (Cash/Bank), payee, date,
-  notes. Expenses are recorded for reporting and cannot be edited or deleted —
-  adjustments are recorded separately.
+  notes; a quick **Add Expense** action is available on the Dashboard, the POS rail
+  and the Purchases page (shared `ExpenseDialog`). Expenses are recorded for reporting
+  and cannot be edited or deleted — adjustments are recorded separately.
 
 ### Customers
 - Directory with search, add/edit, activate/deactivate, phone, address and notes;
-  shows each customer's outstanding udhaar. The system Walk-in Customer is locked
-  (cannot be edited or deleted) and cannot be given credit.
+  shows each customer's outstanding udhaar and a **View Ledger** button that opens the
+  read-only customer ledger dialog (allowed with `customers.manage` or `udhaar.manage`).
+  The system Walk-in Customer is locked (cannot be edited or deleted) and cannot be
+  given credit, but still has an (empty) ledger view.
 
 ### Udhaar (customer credit and employee advances)
-- **Customer Udhaar**: accounts list with balances; per-customer ledger with date,
-  type, reference, debit, credit and running balance. **Receive Payment** accepts cash,
-  card or bank transfer with optional reference/note; **Adjust Balance** requires a
-  reason and an amount (positive increases the balance, negative reduces it).
-- **Employee Advances**: staff accounts with outstanding balances; record advance
-  (cash/bank, reason, reference), repayment (cash/card/bank) and adjustments, each with
-  a full ledger.
+- **Customer Udhaar**: accounts list with balances and an **Include inactive** filter
+  (on by default, inactive rows muted and marked *Inactive*); per-customer ledger with
+  date, type, reference, debit, credit and running balance. **Receive Payment** accepts
+  cash, card or bank transfer with optional reference/note; **Adjust Balance** requires
+  a reason and an amount (positive increases the balance, negative reduces it).
+- **Employee Advances**: staff accounts with outstanding balances and an **Include
+  inactive** filter (on by default); record advance (cash/bank, reason, reference),
+  repayment (cash/card/bank) and adjustments, each with a full ledger.
+- **View Ledger** dialogs are also on the Customers and Users & Roles pages (read-only
+  `CustomerLedgerDialog` / `EmployeeLedgerDialog`), so every customer and employee
+  account has its own ledger; `get_customer_account`/`get_customer_ledger` allow
+  `customers.manage` or `udhaar.manage`, and `get_employee_account`/`get_employee_ledger`
+  allow `users.manage` or `udhaar.manage` (mutations still require `udhaar.manage`).
 - Credit sales in POS, udhaar payments, adjustments, reopens and voids all post
   ledger entries inside their transactions, so balances always reconcile with history.
 
@@ -342,7 +392,10 @@ quick actions to open the register, start a POS order or jump to open orders.
 All 20 reports accept the filters relevant to them (date range, order type, cashier,
 customer, payment method, category, product, supplier, threshold, etc.) and can be
 printed or exported from the screen. Exports are written to `.csv`, `.pdf`
-(formatted A4 landscape with header/footer) or `.xlsx` (styled sheets).
+(formatted A4 landscape with header/footer) or `.xlsx` (styled sheets). Reports with a
+chartable series show a chart panel above the text preview (bar, line, horizontal bar
+or donut, drawn with the built-in `ChartCanvas`); the panel stays hidden for reports
+without chartable data.
 
 | Group | Reports |
 |---|---|
@@ -367,6 +420,7 @@ Sales by Product estimates cost and margin from the latest purchase unit cost.
 ### Users and roles
 - Create/deactivate staff accounts, assign roles, reset passwords (minimum 8 chars,
   letters and digits), edit full names. Accounts lock for 5 minutes after 5 failures.
+- **View Ledger** opens the selected user's employee advance ledger (read-only).
 - Permissions are enforced in the service layer; the UI simply hides what is not allowed
   and shows a denied message if a page is opened directly.
 
@@ -417,18 +471,26 @@ One scrolling screen with a single **Save Settings** button:
   `(subtotal − discount)` rounded half-up to the nearest paisa → plus `delivery charge`
   for Delivery orders only → `total`.
 - **Save / hold order** (`pos.use`; `orders.manage` when editing) requires an open
-  shift, validates stock without deducting it, merges identical product and note lines,
-  auto-fills blank customer fields from a registered customer, requires name + phone +
-  address on Delivery, requires a table on Dine-in and allows only one open order per
-  table. Editing keeps the unit price captured when the order was started.
+  shift, validates stock without deducting it (made-to-order products are skipped),
+  merges identical product and note lines, auto-fills blank customer fields from a
+  registered customer, requires name + phone + address on Delivery, requires a table on
+  Dine-in and allows only one open order per table. Editing keeps the unit price
+  captured when the order was started.
 - **Checkout** runs in one `BEGIN IMMEDIATE` transaction: re-checks and deducts stock
-  (writing `inventory_movements`), records payments (cash, card, bank, credit; split
-  payments allowed), adds cash movements for the cash portion, applies credit to the
-  customer's udhaar ledger and requires a registered, active, non-default customer for
-  any credit amount. Cash overpayment shows change; the invoice number is `INV-00001`
-  style and the order becomes `completed` with separate paid and due amounts.
-  Zero-total orders skip payment. Repeated checkout clicks cannot create duplicate
-  sales because checkout only accepts an `open` order.
+  (writing `inventory_movements`; made-to-order products skipped), records payments
+  (cash, card, bank, credit; split payments allowed in the service), adds cash movements
+  for the cash portion, applies credit to the customer's udhaar ledger and requires a
+  registered, active, non-default customer for any credit amount (`customer_id` can be
+  set at checkout time). Cash overpayment shows change; the invoice number is
+  `INV-00001` style and the order becomes `completed` with separate paid and due
+  amounts. Zero-total orders skip payment. Repeated checkout clicks cannot create
+  duplicate sales because checkout only accepts an `open` order.
+- **Kitchen slips for open orders** (`print_kitchen_slip`) require `pos.use` for the
+  first print and `sales.view` for a reprint; cancelled orders cannot be printed.
+  Printer failures are logged and returned, never raised out of the print attempt.
+- **Ledger permissions** — reading a customer ledger needs `udhaar.manage` or
+  `customers.manage`; reading an employee ledger needs `udhaar.manage` or
+  `users.manage`; recording payments/advances/adjustments still needs `udhaar.manage`.
 - **Reopen/Void** require `sales.void`, an open shift, a reason, and a completed sale
   from that same shift; stock, cash, udhaar and table state are reversed in one
   transaction, and the invoice number is never reused (voids keep it on the cancelled
@@ -462,7 +524,8 @@ ForgePOS/
 ├── database/migrations/
 │   ├── 001_create_auth_tables.sql       # Users, roles, audit logs
 │   ├── 002_operations.sql               # Settings, catalogue, customers, tables, shifts, orders...
-│   └── 003_operations_expansion.sql     # Printing, purchases/expenses, udhaar ledgers, backups, activation...
+│   ├── 003_operations_expansion.sql     # Printing, purchases/expenses, udhaar ledgers, backups, activation...
+│   └── 004_made_to_order.sql            # products.made_to_order flag
 ├── docs/
 │   ├── 01_PROJECT_BRIEF.md
 │   ├── 02_PROJECT_MVP.md
@@ -504,11 +567,15 @@ ForgePOS/
 │       ├── activation_view.py   # Copied-install "Activate this computer" screen
 │       ├── main_view.py         # Top header, horizontal nav, page swapping, watchdog
 │       ├── widgets/
-│       │   ├── dialogs.py       # ModalDialog base, ReasonDialog, form helpers
-│       │   └── receipt_dialog.py# Print choice + slip preview + outcome summary
+│       │   ├── dialogs.py       # ModalDialog base, ReasonDialog, money parsers, form helpers
+│       │   ├── receipt_dialog.py# Print choice + slip preview + outcome summary
+│       │   ├── kitchen_slip_dialog.py # Styled kitchen slip preview/print dialog (open orders)
+│       │   ├── expense_dialog.py# Shared quick Add Expense dialog
+│       │   ├── ledger_dialog.py # Read-only customer / employee ledger dialogs
+│       │   └── charts.py        # Stdlib Tk Canvas charts (bar, line, donut, hbar)
 │       └── pages/               # dashboard, pos, orders, sales, products, purchases,
 │                                # customers, udhaar, reports, register, users, settings
-└── tests/                       # pytest suite (15 files, 284 tests)
+└── tests/                       # pytest suite (17 files, 301 tests)
 ```
 
 ---
@@ -519,13 +586,15 @@ ForgePOS/
 python -m pytest -q
 ```
 
-Currently **284 tests** cover password hashing and policy, database migrations, auth
+Currently **301 tests** cover password hashing and policy, database migrations, auth
 and lockout, role permissions, settings validation, products/categories and stock
-movements, customers, register shifts and auto-close, order totals, split payments,
-credit sales and cancellation, printing formats and job logging, purchases, purchase
-voids, expenses, udhaar and employee ledgers, sales reopen/void, all 20 reports and
-their CSV/PDF/Excel exports, scheduled backups/restore/reset, activation/OTP rules and
-the security helpers.
+movements (including made-to-order items), customers, register shifts and auto-close,
+order totals, split payments, credit sales and cancellation, printing formats and job
+logging (including kitchen slips for open orders), purchases, purchase voids, expenses,
+udhaar and employee ledgers (including ledger access from customer/user pages),
+dashboard/report chart specs, sales reopen/void, all 20 reports and their CSV/PDF/Excel
+exports, scheduled backups/restore/reset, activation/OTP rules, POS table lookup and
+kitchen-slip status helpers, and the security helpers.
 
 ---
 
@@ -542,7 +611,7 @@ the security helpers.
 | 7 | Purchases, suppliers, stock, expenses | **Done** |
 | 8 | Udhaar, employee advances, expenses | **Done** |
 | 9 | Reports, backup, activation/licensing | **Done** |
-| 10 | QA, Windows installer, demo/training | **Done** — 284 tests, PyInstaller exe, Inno Setup installer, portable zip, demo video |
+| 10 | QA, Windows installer, demo/training | **Done** — 301 tests, PyInstaller exe, Inno Setup installer, portable zip, demo video |
 
 See [`docs/02_PROJECT_MVP.md`](docs/02_PROJECT_MVP.md) for the original MVP scope and
 [`docs/03_FEATURES_AND_WORKING_MODULES.md`](docs/03_FEATURES_AND_WORKING_MODULES.md) for

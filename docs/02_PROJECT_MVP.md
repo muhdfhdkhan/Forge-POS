@@ -4,6 +4,15 @@
 > **Status — v1.0.0:** The MVP scope in this document is implemented and shipped.
 > See the [README](../README.md) for the as-built feature list, Windows installer
 > instructions, the demo video and test results.
+>
+> **Post-MVP enhancements shipped in v1.0.0:** made-to-order products (no stock
+> tracking), quick Add Expense actions on Dashboard/POS/Purchases, dashboard chart cards
+> and report chart panel, kitchen-slip printing with a styled preview dialog for saved
+> open/dine-in orders, full-screen POS with big product tiles and a typed/tiled dine-in
+> table picker, save-first dine-in flow (Print Kitchen Slip or New Order), a simple
+> Cash / Online / Udhaar checkout popup with customer selection, and read-only customer
+> and employee ledger views reachable from Customers and Users & Roles (inactive
+> accounts included by default in the Udhaar lists).
 
 ## 1. MVP objective
 
@@ -94,19 +103,27 @@ Deliver a dependable single-computer Windows POS for a fast-food shop. The MVP m
 - User sees only permitted modules and actions.
 
 ### POS
-- Takeaway is active when POS opens.
+- Takeaway is active when POS opens; POS uses the full window and hides the shell
+  header/navigation until **Exit Full Screen** is pressed.
 - Selecting Delivery asks for required delivery details.
-- Selecting Dine-in opens table selector.
+- Selecting Dine-in opens the table picker (type a table number or click a table tile).
 - Selecting an occupied table recalls its active order rather than creating another.
+- Saving a dine-in order stores it first, then offers **Print Kitchen Slip** (styled
+  preview dialog) or **New Order**; the order stays open until payment completes.
+- Made-to-order products (for example pizzas) skip stock checks and stock deduction.
 - Clicking a product adds it to cart; clicking again follows the configured quantity behavior.
 - Cart totals update without a full-screen refresh.
 - Checkout cannot proceed with an empty cart.
 - Checkout requires an open register.
+- The checkout popup offers Cash (received auto-filled with live change), Online and
+  Udhaar (customer required); split payments remain available in the service layer.
 - A completed checkout creates one sale, sale items and payment records in one database transaction.
 - Repeated checkout clicks cannot create duplicate sales; use an idempotency token/order state lock.
 
 ### Printing
 - Cashier can choose receipt, kitchen token, both or later.
+- Saved open/dine-in orders can print a kitchen slip before payment (first print
+  `pos.use`, reprint `sales.view`; cancelled orders rejected).
 - Printer failure does not lose the sale.
 - Failed jobs are visible and can be retried.
 - Reprint is marked as COPY / REPRINT where appropriate.

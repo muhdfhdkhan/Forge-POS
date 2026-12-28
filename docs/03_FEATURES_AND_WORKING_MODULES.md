@@ -5,7 +5,11 @@ This document describes what each module does, how a user operates it, its busin
 > it with a few as-built differences: navigation is a top horizontal bar (Dashboard, POS,
 > Orders, Sales, Products, Purchases, Customers, Udhaar, Reports, Register, Users & Roles,
 > Settings), the logo file is stored in settings only, and printing sends raw ESC/POS to
-> the configured Windows printer with preview mode when no printer is set. See the
+> the configured Windows printer with preview mode when no printer is set. POS opens full
+> screen; the dine-in flow saves first and then offers a kitchen slip or new order; the
+> checkout popup is a simple Cash / Online / Udhaar chooser; Dashboard and Reports include
+> charts; customers and employees each have a ledger view; products can be flagged
+> made-to-order; quick Add Expense is available from Dashboard, POS and Purchases. See the
 > [README](../README.md) for the as-built feature list, demo video, build and installer
 > instructions.
 
@@ -14,8 +18,10 @@ This document describes what each module does, how a user operates it, its busin
 ### Layout
 - Traditional Windows desktop layout.
 - Top title bar: restaurant name, current user, register status, date/time.
-- Left navigation: Dashboard, POS, Sales, Purchases, Inventory, Udhaar, Customers, Reports, Users, Settings.
-- Main workspace: one module at a time.
+- Top horizontal navigation (as built): Dashboard, POS, Orders, Sales, Products, Purchases, Customers, Udhaar, Reports, Register, Users & Roles, Settings.
+- Main workspace: one module at a time. POS hides the header and navigation to use the
+  whole window; an **Exit Full Screen** / **Full Screen** button on the POS rail toggles
+  them back, and opening any other page restores them.
 - Use familiar menus, tabs, grids, labelled fields and confirmation dialogs.
 - Keep important actions as text-labelled buttons; icons are optional helpers, never the only label.
 - Avoid animated transitions, hidden gestures, oversized empty cards and unnecessary dashboards.
@@ -61,21 +67,36 @@ Show only useful operational information:
 - Quick buttons: New Order, Open Orders, Close Register.
 
 Dashboard figures are read-only summaries and must come from recorded transactions.
+As built, the Dashboard also draws three charts above recent sales — **Last 7 Days
+Sales** (line), **Today's Payment Mix** (donut) and **Top Products Today** (horizontal
+bar) — and offers quick **Add Expense** alongside open-register / new-order actions.
 
 ## 4. POS module
 
 ### 4.1 POS workspace
-Three persistent regions:
-- Left: order type buttons — Takeaway, Delivery, Dine-in.
-- Center: category tabs, product search and product grid/list.
+Three persistent regions in a full-screen workspace (shell header/nav hidden):
+- Left rail: order type buttons — Takeaway, Delivery, Dine-in; selected dine-in table
+  with **Change Table**; quick actions (Open Orders, Sales Records, Add Expense,
+  **Exit Full Screen**).
+- Center: category filter, product search and large 3-column product tiles.
 - Right: cart, discount, charges, totals and checkout.
 
 Takeaway is selected by default on a new order. Remember the current order type only for the current order; do not silently carry a previous customer's delivery/table details into a new order.
 
+As built, the Dine-in button opens a table picker: type a table number (`3`, `T-3`,
+`Table 03` all normalise to `T-03`) or click a Free/Occupied table tile. Choosing an
+occupied table opens its running order (asking first only when the cart has items);
+cancelling the picker leaves the current order type and table unchanged. The save
+button reads **Save Order** for a new dine-in order, **Update Order** when editing, and
+**Hold Order** otherwise. Saving a dine-in order first stores it, then a popup offers
+**Print Kitchen Slip** (styled preview/print dialog) or **New Order**; the order stays
+open until payment is taken.
+
 ### 4.2 Product browsing
 - Category filter.
 - Search by product name, short code or barcode if supported.
-- Product card displays name and price; image is optional.
+- Product card displays name and price; image is optional. As built, cards are large
+  tiles and made-to-order products show *Made to order* and are always addable.
 - Unavailable/disabled products cannot be added.
 - Product modifiers/variants may include size, add-ons, spice level and notes.
 - Price is captured as a snapshot when the item is added; changing the menu price later must not change an existing order line.
@@ -173,9 +194,11 @@ Features:
 - Add/edit/search customer.
 - Customer order history.
 - Current credit balance.
-- Customer ledger.
+- Customer ledger (as built: **View Ledger** on the Customers page opens a read-only
+  ledger dialog, available with `customers.manage` or `udhaar.manage`).
 - Print ledger.
-- Walk-in Customer is a protected default record and cannot be deleted.
+- Walk-in Customer is a protected default record and cannot be deleted (its ledger
+  view is available and empty).
 
 ## 6. Checkout and payments
 
@@ -186,6 +209,13 @@ Features:
 - Online payment
 - Udhaar/credit (permission controlled)
 - Split payment
+
+As built, the POS checkout popup is a simple three-choice dialog for the full total:
+**Cash** (cash received pre-filled to the total with live *Change to give* / *Short
+by*), **Online** (stored as bank transfer with an optional reference) and **Udhaar**
+(pick an active registered customer or add one with **New Customer**; the customer's
+current udhaar balance is shown). The underlying `checkout` service still supports
+cash, card, bank and credit payments and split tenders.
 
 For each tender:
 - Method
@@ -236,6 +266,11 @@ Buttons: Customer Receipt, Kitchen Token, Both, Print Later, Cancel.
 - Store print job status, printer and attempt time.
 - Reprint should be labelled as reprint.
 - Kitchen reprint and customer reprint permissions can differ.
+- As built, a saved open/dine-in order can be sent to the kitchen before payment via
+  `PrintService.print_kitchen_slip` and the styled `KitchenSlipDialog` (preview with
+  **Change Printers** for `settings.manage` users and a **Print** button). First print
+  needs `pos.use`, reprint needs `sales.view`; cancelled orders are rejected. Failures
+  are shown inline in the dialog and logged in `print_jobs`.
 
 ## 8. Sales module
 
@@ -277,6 +312,9 @@ Category:
 
 Product:
 - SKU/code, name, category, selling price, optional image, description, active/available flag, kitchen routing, tax category.
+- As built: **Made to order** flag (`products.made_to_order`, migration 004) for items
+  like pizzas that do not track stock — stock is forced to zero, and stock checks,
+  deductions/restorations, stock filters/reports and purchases skip them.
 - Optional variants and add-ons.
 - Minimum price/discount policy.
 - Product can be hidden from POS without deleting historical data.
@@ -346,12 +384,19 @@ Recipe deduction (phase 2):
 - Adjustment requires reason and permission.
 - Ledger shows opening balance, reference, debit, credit and running balance.
 - Credit limit optional; warn/block when exceeded.
+- As built: the Udhaar page includes inactive accounts by default (muted rows marked
+  *Inactive*) with an **Include inactive** toggle; every customer (including Walk-in)
+  has a read-only ledger view reachable from the Customers page too.
 
 ### Employee advance
 - Select employee.
 - Record advance/loan with date, amount and reason.
 - Record repayment.
 - Show outstanding amount and printable ledger.
+- As built: inactive staff are included by default in the Udhaar list, and every user
+  (including the administrator) has a read-only ledger view via **View Ledger** on the
+  Users & Roles page (`get_employee_account` / `get_employee_ledger` allow
+  `users.manage` or `udhaar.manage`; mutations need `udhaar.manage`).
 - Do not treat employee advance as customer sale.
 
 ## 13. Expenses
@@ -366,6 +411,10 @@ Separate non-stock business expenses:
 - Other
 
 Fields: category, date, amount, paid-from account/register, payee, notes, attachment reference (optional). Cash expenses require open register and create cash movement. Non-cash expenses require method/reference.
+
+As built, a quick **Add Expense** action (shared `ExpenseDialog`) is available on the
+Dashboard, the POS rail and the Purchases page so everyday shop expenses can be
+recorded without navigating to the Expenses tab.
 
 ## 14. Cash register
 
@@ -432,6 +481,10 @@ Report filters:
 - Payment method
 
 Outputs: on-screen preview, print, PDF and Excel. Historical reports can be viewed while register is closed. Operational reports should clearly state the date/time and filters.
+
+As built, reports with a chartable series also show a chart panel above the preview
+(bar, line, horizontal bar or donut, drawn with the stdlib Tk `ChartCanvas`); the panel
+is hidden for reports without chartable data.
 
 ## 16. Users, roles and permissions
 
