@@ -74,6 +74,16 @@ try {
     }
     Write-Host "Built $ExePath"
 
+    # Never ship activation files written by local runs of the built app: an
+    # included .forgepos-install would make every fresh install demand activation.
+    foreach ($RuntimeName in @(".forgepos-install", "activation_config.json", ".forgepos.lic", ".forgepos-otp.json")) {
+        $RuntimePath = Join-Path $RepoRoot "dist\ForgePOS\$RuntimeName"
+        if (Test-Path -LiteralPath $RuntimePath) {
+            Remove-Item -LiteralPath $RuntimePath -Force
+            Write-Host "Removed local runtime file from build: $RuntimeName"
+        }
+    }
+
     # ---- portable zip (copy to another PC for activation flow) -------------
     $ReleaseDir = Join-Path $RepoRoot "release"
     New-Item -ItemType Directory -Force -Path $ReleaseDir | Out-Null

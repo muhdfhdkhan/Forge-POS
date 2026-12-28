@@ -24,7 +24,7 @@ VERSION = re.search(r'__version__\s*=\s*"([^"]+)"', INIT_TEXT).group(1)
 datas: list[tuple[str, str]] = []
 binaries: list[str] = []
 hiddenimports: list[str] = []
-for package in ("reportlab", "openpyxl"):
+for package in ("reportlab", "openpyxl", "PIL"):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(package)
     datas += pkg_datas
     binaries += pkg_binaries
