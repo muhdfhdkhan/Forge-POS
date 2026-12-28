@@ -4,9 +4,12 @@ This document describes what each module does, how a user operates it, its busin
 > **Status — v1.0.0:** This is the module design reference; the shipped release implements
 > it with a few as-built differences: navigation is a top horizontal bar (Dashboard, POS,
 > Orders, Sales, Products, Purchases, Customers, Udhaar, Reports, Register, Users & Roles,
-> Settings), the logo file is stored in settings only, and printing sends raw ESC/POS to
-> the configured Windows printer with preview mode when no printer is set. POS opens full
-> screen; the dine-in flow saves first and then offers a kitchen slip or new order; the
+> Settings), the restaurant logo is validated and copied into the ForgePOS data folder
+> (shown in the header, the receipt preview and printed on customer receipts), and
+> printing sends raw ESC/POS to the configured Windows printer with preview mode when no
+> printer is set. POS opens full screen; a **Dine-in Orders** rail button opens a popup
+> listing only open dine-in orders; the dine-in flow saves first (with a larger blue
+> **Save Order** button) and then offers a kitchen slip or new order; the
 > checkout popup is a simple Cash / Online / Udhaar chooser; Dashboard and Reports include
 > charts; customers and employees each have a ledger view; products can be flagged
 > made-to-order; quick Add Expense is available from Dashboard, POS and Purchases. See the
@@ -76,8 +79,9 @@ bar) — and offers quick **Add Expense** alongside open-register / new-order ac
 ### 4.1 POS workspace
 Three persistent regions in a full-screen workspace (shell header/nav hidden):
 - Left rail: order type buttons — Takeaway, Delivery, Dine-in; selected dine-in table
-  with **Change Table**; quick actions (Open Orders, Sales Records, Add Expense,
-  **Exit Full Screen**).
+  with **Change Table**; quick actions (Dine-in Orders, Open Orders, Sales Records,
+  Add Expense, **Exit Full Screen**). **Dine-in Orders** opens a popup listing only open
+  dine-in orders; choose one to load it into the POS cart.
 - Center: category filter, product search and large 3-column product tiles.
 - Right: cart, discount, charges, totals and checkout.
 
@@ -88,7 +92,8 @@ As built, the Dine-in button opens a table picker: type a table number (`3`, `T-
 occupied table opens its running order (asking first only when the cart has items);
 cancelling the picker leaves the current order type and table unchanged. The save
 button reads **Save Order** for a new dine-in order, **Update Order** when editing, and
-**Hold Order** otherwise. Saving a dine-in order first stores it, then a popup offers
+**Hold Order** otherwise; for dine-in it is larger and blue (`DineIn.TButton`). Saving a
+dine-in order first stores it, then a popup offers
 **Print Kitchen Slip** (styled preview/print dialog) or **New Order**; the order stays
 open until payment is taken.
 
