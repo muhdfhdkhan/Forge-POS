@@ -196,6 +196,27 @@ def _unseal(path: Path) -> dict[str, object] | None:
     return data
 
 
+SMTP_AUTH_HELP = (
+    "Gmail rejected the sign-in. Use the 16-character Google App Password "
+    "(not the normal Gmail password) and make sure 2-Step Verification is turned on "
+    "for the Gmail account, then save a fresh App Password."
+)
+
+
+def _smtp_login(smtp: smtplib.SMTP, username: str, password: str) -> None:
+    """Log in with a readable message when Gmail rejects the credentials.
+
+    smtplib tries AUTH PLAIN and then AUTH LOGIN; after a 535 rejection Gmail
+    often closes the connection during the second attempt, which would hide the
+    real reason behind "Connection unexpectedly closed". Map both outcomes to
+    the same actionable App Password hint.
+    """
+    try:
+        smtp.login(username, password)
+    except (smtplib.SMTPAuthenticationError, smtplib.SMTPServerDisconnected) as exc:
+        raise ForgeError(f"Could not send e-mail: {SMTP_AUTH_HELP}") from exc
+
+
 def _smtp_send(config: dict[str, object], to_email: str, subject: str, body: str) -> None:
     """Default sender: Gmail-style SMTP with STARTTLS (port 465 uses SSL)."""
     host = str(config.get("host") or "smtp.gmail.com").strip()
@@ -216,15 +237,17 @@ def _smtp_send(config: dict[str, object], to_email: str, subject: str, body: str
     try:
         if port == 465:
             with smtplib.SMTP_SSL(host, port, timeout=20, context=context) as smtp:
-                smtp.login(username, password)
+                _smtp_login(smtp, username, password)
                 smtp.send_message(message)
         else:
             with smtplib.SMTP(host, port, timeout=20) as smtp:
                 smtp.ehlo()
                 smtp.starttls(context=context)
                 smtp.ehlo()
-                smtp.login(username, password)
+                _smtp_login(smtp, username, password)
                 smtp.send_message(message)
+    except ForgeError:
+        raise
     except (OSError, smtplib.SMTPException) as exc:
         raise ForgeError(f"Could not send e-mail: {exc}") from exc
 

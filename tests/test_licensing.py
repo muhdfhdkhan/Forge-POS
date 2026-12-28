@@ -607,5 +607,16 @@ def test_smtp_sender_uses_ssl_on_port_465_and_wraps_errors(
 
     monkeypatch.setattr("forgepos.modules.licensing.service.smtplib.SMTP", FailingSMTP)
     settings.update(admin, {"smtp_port": "587"})
-    with pytest.raises(ForgeError, match="Could not send the test e-mail"):
+    with pytest.raises(ForgeError, match="Could not send the test e-mail") as failed:
+        real.send_test_email(admin)
+    assert "App Password" in str(failed.value)
+
+    # Gmail sometimes drops the connection on the fallback AUTH attempt after
+    # rejecting the first one; the user must still see the App Password hint.
+    class DroppingSMTP(FakeSMTP):
+        def login(self, username, password):
+            raise smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
+
+    monkeypatch.setattr("forgepos.modules.licensing.service.smtplib.SMTP", DroppingSMTP)
+    with pytest.raises(ForgeError, match="App Password"):
         real.send_test_email(admin)
