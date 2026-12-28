@@ -10,12 +10,14 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import ttk
 
+from forgepos.core.branding import resolve_logo
 from forgepos.core.errors import ForgeError
 from forgepos.modules.auth.permissions import has_permission
 from forgepos.modules.printing.service import (
     format_kitchen_slip,
     format_receipt,
 )
+from forgepos.ui.logo import load_logo_photo
 from forgepos.ui.theme import COLORS, ui_font
 from forgepos.ui.widgets.dialogs import ModalDialog
 
@@ -190,6 +192,14 @@ class ReceiptDialog(ModalDialog):
             highlightthickness=1,
         )
         self._preview_box.pack(fill="both", expand=True)
+        self._preview_logo_label = tk.Label(self._preview_box, bg=COLORS["soft"])
+        logo_path = resolve_logo(self._settings)
+        self._preview_logo_photo = (
+            load_logo_photo(self._preview_logo_label, logo_path, 200, 90)
+            if logo_path is not None
+            else None
+        )
+        self._preview_logo_label.pack(side="top", pady=(8, 0))
         self._preview = tk.Text(
             self._preview_box,
             height=17,
@@ -248,6 +258,15 @@ class ReceiptDialog(ModalDialog):
             return
         mode = self._selected_mode()
         text = self.preview_text()
+        if hasattr(self, "_preview_logo_label") and self._preview_logo_label.winfo_exists():
+            show_logo = mode in ("customer", "both") and self._preview_logo_photo is not None
+            if show_logo:
+                self._preview_logo_label.configure(image=self._preview_logo_photo)
+                self._preview_logo_label.pack(
+                    side="top", pady=(8, 0), before=self._preview
+                )
+            else:
+                self._preview_logo_label.pack_forget()
         self._preview.configure(state="normal")
         self._preview.delete("1.0", "end")
         if text:

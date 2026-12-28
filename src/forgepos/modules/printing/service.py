@@ -27,6 +27,7 @@ from sqlite3 import Row
 from typing import Callable
 
 from forgepos.core.audit import AuditRepository
+from forgepos.core.branding import stored_logo_path
 from forgepos.core.database import Database
 from forgepos.core.errors import ForgeError
 from forgepos.core.money import format_money
@@ -206,14 +207,73 @@ def windows_raw_print(printer_name: str, data: bytes, title: str = "ForgePOS", c
 _ESC_INIT = b"\x1b\x40"  # ESC @  initialise printer
 _ESC_CUT = b"\x1d\x56\x42\x00"  # GS V B 0  feed and partial/full cut
 _ESC_FEED = b"\n\n\n\n"
+_ESC_ALIGN_CENTER = b"\x1b\x61\x01"  # ESC a 1  centre alignment
+_ESC_ALIGN_LEFT = b"\x1b\x61\x00"  # ESC a 0  left alignment
+_GS_RASTER = b"\x1d\x76\x30\x00"  # GS v 0 0  raster bit image
+LOGO_MAX_WIDTH_DOTS = 384  # safe width for both 58 mm and 80 mm printers
+LOGO_MAX_HEIGHT_DOTS = 160
 
 
-def build_escpos(text: str, *, cut: bool = True) -> bytes:
-    """Wrap rendered text in ESC/POS commands (init, CP437 text, feed, cut)."""
+def build_logo_raster(
+    logo_path: str | os.PathLike[str] | None,
+    *,
+    max_width_dots: int = LOGO_MAX_WIDTH_DOTS,
+    max_height_dots: int = LOGO_MAX_HEIGHT_DOTS,
+) -> bytes:
+    """Convert a logo image to an ESC/POS GS v 0 raster block.
+
+    The image is scaled to fit the paper width, thresholded to black dots and
+    emitted centred. Returns ``b""`` when the logo is missing, unreadable or
+    Pillow is unavailable so printing never fails because of a logo.
+    """
+    path = str(logo_path or "").strip()
+    if not path or not os.path.isfile(path):
+        return b""
+    try:
+        from PIL import Image
+    except ImportError:  # pragma: no cover - Pillow is a runtime dependency
+        return b""
+    try:
+        with Image.open(path) as source:
+            source.load()
+            if source.mode in ("RGBA", "LA") or (
+                source.mode == "P" and "transparency" in source.info
+            ):
+                rgba = source.convert("RGBA")
+                background = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+                background.alpha_composite(rgba)
+                grey = background.convert("L")
+            else:
+                grey = source.convert("L")
+            width, height = grey.size
+            if width <= 0 or height <= 0:
+                return b""
+            scale = min(max_width_dots / width, max_height_dots / height, 1.0)
+            target_w = max(1, int(round(width * scale)))
+            target_h = max(1, int(round(height * scale)))
+            if (target_w, target_h) != (width, height):
+                grey = grey.resize((target_w, target_h), Image.Resampling.LANCZOS)
+            # Dark pixels become printer dots (bit 1) after mode "1" packing.
+            mask = grey.point(lambda value: 255 if value < 170 else 0, mode="L")
+            mono = mask.convert("1", dither=Image.Dither.NONE)
+        width_bytes = (target_w + 7) // 8
+        raw = mono.tobytes()
+        header = (
+            _GS_RASTER
+            + bytes((width_bytes & 0xFF, (width_bytes >> 8) & 0xFF))
+            + bytes((target_h & 0xFF, (target_h >> 8) & 0xFF))
+        )
+        return _ESC_ALIGN_CENTER + header + raw + b"\n" + _ESC_ALIGN_LEFT
+    except Exception:
+        return b""
+
+
+def build_escpos(text: str, *, cut: bool = True, logo: bytes = b"") -> bytes:
+    """Wrap rendered text in ESC/POS commands (init, optional logo, CP437 text, feed, cut)."""
     body = str(text).replace("\r\n", "\n").replace("\r", "\n")
     if not body.endswith("\n"):
         body += "\n"
-    data = _ESC_INIT + body.encode("cp437", errors="replace") + _ESC_FEED
+    data = _ESC_INIT + (logo or b"") + body.encode("cp437", errors="replace") + _ESC_FEED
     if cut:
         data += _ESC_CUT
     return data
@@ -638,6 +698,7 @@ class PrintService:
         actor: object,
         is_reprint: bool,
         cut: bool,
+        logo_path: str | os.PathLike[str] | None = None,
     ) -> PrintJob:
         printer = " ".join(str(printer_name or "").split())
         try:
@@ -646,7 +707,8 @@ class PrintService:
             copies = 1
         status, error = "preview", ""
         if printer:
-            data = build_escpos(text, cut=cut)
+            logo = build_logo_raster(logo_path) if logo_path else b""
+            data = build_escpos(text, cut=cut, logo=logo)
             try:
                 self._writer(printer, data, (title or "ForgePOS")[:60], copies)
                 status = "printed"
@@ -737,6 +799,7 @@ class PrintService:
                     actor=actor,
                     is_reprint=is_reprint,
                     cut=True,
+                    logo_path=stored_logo_path(settings),
                 )
             )
         if chosen in ("kitchen", "both"):

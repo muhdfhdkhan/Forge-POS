@@ -17,6 +17,7 @@ from forgepos.modules.orders import CartItemInput, OrderService, PaymentInput
 from forgepos.modules.printing import (
     PrintService,
     build_escpos,
+    build_logo_raster,
     columns_for,
     format_kitchen_slip,
     format_purchase_voucher,
@@ -354,6 +355,96 @@ def test_build_escpos_initialises_encodes_and_optionally_cuts() -> None:
     assert b"Hello ?" in data  # characters outside CP437 are replaced, never crash
     assert b"Total: Rs. 10.00" in data
     assert build_escpos("No cut", cut=False).endswith(b"\n\n\n\n")
+
+
+def test_build_logo_raster_encodes_dark_pixels_as_printer_dots(tmp_path) -> None:
+    from PIL import Image
+
+    assert build_logo_raster(None) == b""
+    assert build_logo_raster(str(tmp_path / "missing.png")) == b""
+
+    bad = tmp_path / "bad.png"
+    bad.write_text("not an image", encoding="utf-8")
+    assert build_logo_raster(str(bad)) == b""
+
+    # 16 x 4 white image with a black 8 x 2 rectangle in the middle.
+    image = Image.new("RGB", (16, 4), (255, 255, 255))
+    for x in range(4, 12):
+        for y in range(1, 3):
+            image.putpixel((x, y), (0, 0, 0))
+    logo = tmp_path / "logo.png"
+    image.save(logo)
+
+    raster = build_logo_raster(str(logo))
+    assert raster.startswith(b"\x1b\x61\x01" + b"\x1d\x76\x30\x00")
+    assert raster.endswith(b"\x1b\x61\x00")
+    header = raster[7:11]
+    width_bytes = header[0] | (header[1] << 8)
+    height = header[2] | (header[3] << 8)
+    assert (width_bytes, height) == (2, 4)
+    rows = raster[11 : 11 + width_bytes * height]
+    # Row 0 and row 3 are blank; rows 1 and 2 have dark bits set in x=4..11.
+    assert rows[0:2] == b"\x00\x00"
+    assert rows[2:4] == bytes((0b00001111, 0b11110000))
+    assert rows[4:6] == bytes((0b00001111, 0b11110000))
+    assert rows[6:8] == b"\x00\x00"
+
+
+def test_build_logo_raster_downscales_large_images_and_respects_limits(tmp_path) -> None:
+    from PIL import Image
+
+    wide = tmp_path / "wide.png"
+    Image.new("RGB", (1200, 100), (0, 0, 0)).save(wide)
+    raster = build_logo_raster(str(wide))
+    header = raster[7:11]
+    width_bytes = header[0] | (header[1] << 8)
+    height = header[2] | (header[3] << 8)
+    assert width_bytes * 8 <= 384
+    assert height == 32  # 1200x100 scaled to 384 wide keeps the aspect ratio
+    # prefix + header + bitmap + newline + left-align command
+    assert len(raster) == 7 + 4 + width_bytes * height + 4
+
+
+def test_build_escpos_prepends_logo_after_initialise() -> None:
+    logo = b"\x1d\x76\x30\x00\x01\x00\x01\x00\x80"
+    plain = build_escpos("Receipt", cut=False)
+    with_logo = build_escpos("Receipt", cut=False, logo=logo)
+    assert with_logo == plain[:2] + logo + plain[2:]
+
+
+def test_customer_receipt_prints_logo_but_kitchen_slip_does_not(
+    shop: Shop, tmp_path, monkeypatch
+) -> None:
+    from PIL import Image
+
+    monkeypatch.setenv("FORGEPOS_DATA_DIR", str(tmp_path / "data"))
+    source = tmp_path / "logo.png"
+    Image.new("RGB", (32, 16), (0, 0, 0)).save(source)
+    updated = shop.settings.update(shop.admin, {"restaurant_logo": str(source)})
+    assert updated["restaurant_logo"]
+    shop.settings.update(
+        shop.admin,
+        {
+            "receipt_printer": "Front Counter",
+            "kitchen_printer": "Kitchen",
+            "print_mode": "both",
+        },
+    )
+    sale = shop.sale()
+
+    shop.printing.print_order(shop.admin, sale.id)
+
+    receipt = shop.writer.calls[0]["data"]
+    kitchen = shop.writer.calls[1]["data"]
+    assert b"\x1d\x76\x30\x00" in receipt
+    assert b"INV-00001" in receipt
+    assert b"\x1d\x76\x30\x00" not in kitchen
+    assert b"KITCHEN SLIP" in kitchen
+
+    # A reprint of the receipt still includes the logo.
+    shop.writer.calls.clear()
+    shop.printing.print_order(shop.admin, sale.id, mode="customer", is_reprint=True)
+    assert b"\x1d\x76\x30\x00" in shop.writer.calls[0]["data"]
 
 
 # ------------------------------------------------------------- service printing
