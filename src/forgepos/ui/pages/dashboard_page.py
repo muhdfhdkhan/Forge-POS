@@ -8,9 +8,9 @@ from tkinter import ttk
 
 from forgepos.core.errors import ForgeError
 from forgepos.ui.pages.base import BasePage
-from forgepos.ui.pages.common import short_datetime
+from forgepos.ui.pages.common import ScrollArea, short_datetime
 from forgepos.ui.theme import COLORS, ui_font
-from forgepos.ui.widgets import ExpenseDialog
+from forgepos.ui.widgets import ChartCanvas, ChartSpec, ExpenseDialog
 
 PAYMENT_TILES: tuple[tuple[str, str], ...] = (
     ("cash", "Cash"),
@@ -48,12 +48,17 @@ class DashboardPage(BasePage):
     def _render(self) -> None:
         services = self.services
         stats = services.orders.dashboard_stats()
+        charts = services.orders.dashboard_charts()
         shift = services.register.get_open_shift()
         tables = services.orders.list_tables()
         recent = services.orders.list_recent_completed(limit=10)
         restaurant = services.settings.get("restaurant_name")
 
-        head = ttk.Frame(self, style="App.TFrame")
+        area = ScrollArea(self, bg=COLORS["bg"])
+        area.pack(fill="both", expand=True)
+        body = area.body
+
+        head = ttk.Frame(body, style="App.TFrame")
         head.pack(fill="x", padx=16, pady=(12, 8))
         titles = ttk.Frame(head, style="App.TFrame")
         titles.pack(side="left")
@@ -106,7 +111,7 @@ class DashboardPage(BasePage):
                 COLORS["error"] if out_of_stock else COLORS["text"],
             ),
         )
-        stat_row = ttk.Frame(self, style="App.TFrame")
+        stat_row = ttk.Frame(body, style="App.TFrame")
         stat_row.pack(fill="x", padx=16)
         for index in range(len(cards)):
             stat_row.columnconfigure(index, weight=1, uniform="stat")
@@ -122,7 +127,7 @@ class DashboardPage(BasePage):
             )
 
         # ---- payments + quick actions -------------------------------------
-        middle = ttk.Frame(self, style="App.TFrame")
+        middle = ttk.Frame(body, style="App.TFrame")
         middle.pack(fill="x", padx=16, pady=(10, 0))
         middle.columnconfigure(0, weight=3, uniform="middle")
         middle.columnconfigure(1, weight=2, uniform="middle")
@@ -196,9 +201,60 @@ class DashboardPage(BasePage):
                 justify="left",
             ).pack(anchor="w", pady=(8, 0))
 
+        # ---- charts --------------------------------------------------------
+        charts_row = ttk.Frame(body, style="App.TFrame")
+        charts_row.pack(fill="x", padx=16, pady=(10, 0))
+        for column in range(3):
+            charts_row.columnconfigure(column, weight=1, uniform="chart")
+
+        trend_points = list(charts["trend"])  # type: ignore[arg-type]
+        trend_spec = ChartSpec(
+            kind="line",
+            labels=tuple(str(point["label"]) for point in trend_points),
+            values=tuple(float(point["total_paisa"]) for point in trend_points),
+            unit="money",
+            title="Last 7 Days Sales",
+            symbol=self.symbol,
+        )
+        payment_mix = list(charts["payment_mix"])  # type: ignore[arg-type]
+        payment_spec = ChartSpec(
+            kind="donut",
+            labels=tuple(str(item["label"]) for item in payment_mix),
+            values=tuple(float(item["amount_paisa"]) for item in payment_mix),
+            unit="money",
+            title="Today's Payment Mix",
+            symbol=self.symbol,
+        )
+        top_products = list(charts["top_products"])  # type: ignore[arg-type]
+        top_spec = ChartSpec(
+            kind="hbar",
+            labels=tuple(str(item["name"]) for item in top_products),
+            values=tuple(float(item["quantity"]) for item in top_products),
+            unit="int",
+            title="Top Products Today",
+        )
+        chart_cards = (
+            ("Last 7 Days Sales", "Completed sales per day", trend_spec),
+            ("Today's Payment Mix", "Amount collected by payment method", payment_spec),
+            ("Top Products Today", "Best sellers by quantity sold", top_spec),
+        )
+        for index, (title, hint, spec) in enumerate(chart_cards):
+            card = self.card(charts_row, padding=(10, 8))
+            card.grid(
+                row=0,
+                column=index,
+                sticky="nsew",
+                padx=(0 if index == 0 else 5, 0 if index == 2 else 5),
+            )
+            ttk.Label(card, text=title, style="CardTitle.TLabel").pack(anchor="w")
+            ttk.Label(card, text=hint, style="CardText.TLabel").pack(anchor="w", pady=(0, 2))
+            chart = ChartCanvas(card, height=175)
+            chart.pack(fill="x")
+            chart.set_spec(spec)
+
         # ---- recent sales --------------------------------------------------
-        recent_card = self.card(self, padding=(12, 9))
-        recent_card.pack(fill="both", expand=True, padx=16, pady=(10, 12))
+        recent_card = self.card(body, padding=(12, 9))
+        recent_card.pack(fill="x", padx=16, pady=(10, 12))
         title_row = ttk.Frame(recent_card, style="Card.TFrame")
         title_row.pack(fill="x")
         ttk.Label(title_row, text="Recent Completed Sales", style="CardTitle.TLabel").pack(side="left")

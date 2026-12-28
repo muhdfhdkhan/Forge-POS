@@ -9,8 +9,27 @@ from typing import Callable
 
 from forgepos import APP_NAME
 from forgepos.core.errors import ForgeError
+from forgepos.core.money import rupees_to_paisa
 from forgepos.modules.auth import AuthError
 from forgepos.ui.theme import COLORS, ui_font
+
+
+def parse_money(text: str, label: str) -> int:
+    """Parse a rupee amount typed by the user into integer paisa."""
+    cleaned = (text or "").strip().replace("Rs.", "").replace("rs.", "").replace("₨", "").strip()
+    if not cleaned:
+        raise ForgeError(f"Enter {label}.")
+    try:
+        return rupees_to_paisa(cleaned)
+    except ValueError as exc:
+        raise ForgeError(f"Enter a valid amount for {label}.") from exc
+
+
+def parse_optional_money(text: str, label: str) -> int:
+    """Parse an optional rupee amount; blank means zero."""
+    if not (text or "").strip():
+        return 0
+    return parse_money(text, label)
 
 
 def form_field(

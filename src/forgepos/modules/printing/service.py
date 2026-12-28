@@ -398,7 +398,11 @@ def format_receipt(
 def format_kitchen_slip(
     order: Order, settings: dict[str, str], symbol: str, *, is_reprint: bool = False
 ) -> str:
-    """Render the kitchen slip for a completed sale (prices only when enabled)."""
+    """Render the kitchen slip for an order (prices only when enabled).
+
+    Works for both saved open orders and completed sales; the time line shows
+    when the order was completed, or when it was opened if it is still open.
+    """
     width = columns_for(settings)
     thin = "-" * width
     thick = "=" * width
@@ -753,6 +757,43 @@ class PrintService:
                 )
             )
         return PrintOutcome(tuple(jobs))
+
+    def print_kitchen_slip(
+        self,
+        actor: object,
+        order_id: int,
+        *,
+        is_reprint: bool = False,
+        copies: int = 1,
+    ) -> PrintJob:
+        """Send a kitchen slip for a saved (open or completed) order to the kitchen.
+
+        Used right after saving a dine-in order to send it to the kitchen before
+        payment. A first print needs ``pos.use``; a reprint needs ``sales.view``.
+        Cancelled orders cannot be printed.
+        """
+        require_permission(actor, "sales.view" if is_reprint else "pos.use")
+        order = self._orders.get_order(order_id)
+        if order.status == "cancelled":
+            raise ForgeError("Cancelled orders cannot be sent to the kitchen.")
+        settings = self._settings.get_all()
+        symbol = settings.get("currency_symbol") or "Rs."
+        reference = order.order_no or order.invoice_no or f"Order {order.id}"
+        text = format_kitchen_slip(order, settings, symbol, is_reprint=is_reprint)
+        prefix = "Reprint " if is_reprint else ""
+        return self._dispatch(
+            job_type="kitchen",
+            title=f"{prefix}Kitchen {reference}",
+            text=text,
+            printer_name=str(settings.get("kitchen_printer", "")),
+            copies=copies,
+            order_id=order.id,
+            reference_type="order",
+            reference_id=order.id,
+            actor=actor,
+            is_reprint=is_reprint,
+            cut=True,
+        )
 
     # ----------------------------------------------------------------- purchases
     def print_purchase(self, actor: object, purchase_id: int, *, is_reprint: bool = False) -> PrintJob:

@@ -510,6 +510,63 @@ def test_only_completed_sales_can_be_printed(shop: Shop) -> None:
     assert shop.rows("SELECT * FROM print_jobs") == []
 
 
+def test_print_kitchen_slip_works_for_saved_open_dine_in_orders(shop: Shop) -> None:
+    shop.settings.update(shop.admin, {"kitchen_printer": "Kitchen 80mm"})
+    table = shop.orders.list_tables()[0]
+    order = shop.orders.save_order(
+        shop.admin,
+        order_type="dine_in",
+        table_id=table.id,
+        items=[CartItemInput(shop.burger.id, 2, notes="well done")],
+    )
+    assert order.status == "open"
+
+    job = shop.printing.print_kitchen_slip(shop.admin, order.id)
+    assert job.status == "printed"
+    assert job.job_type == "kitchen"
+    assert job.printer_name == "Kitchen 80mm"
+    assert job.title == f"Kitchen {order.order_no}"
+    assert job.order_id == order.id
+    assert job.reference_type == "order" and job.reference_id == order.id
+    assert "KITCHEN SLIP" in job.text
+    assert f"Table: {table.name}" in job.text
+    assert "2 x Zinger Burger" in job.text
+    assert ">> well done" in job.text
+    assert len(shop.writer.calls) == 1
+    assert b"KITCHEN SLIP" in shop.writer.calls[0]["data"]
+
+    rows = shop.rows("SELECT * FROM print_jobs WHERE order_id = ?", (order.id,))
+    assert len(rows) == 1 and rows[0]["status"] == "printed"
+    # Printing never completes the order or moves stock.
+    assert shop.orders.get_order(order.id).status == "open"
+    assert shop.catalog.get_product(shop.burger.id).stock_quantity == 20
+
+
+def test_print_kitchen_slip_permissions_reprint_and_cancelled_orders(shop: Shop) -> None:
+    order = shop.orders.save_order(
+        shop.admin, order_type="takeaway", items=[CartItemInput(shop.burger.id, 1)]
+    )
+    with pytest.raises(PermissionDenied):
+        shop.printing.print_kitchen_slip(actor_with(shop), order.id)
+    with pytest.raises(PermissionDenied):
+        shop.printing.print_kitchen_slip(actor_with(shop, "pos.use"), order.id, is_reprint=True)
+    with pytest.raises(ForgeError, match="Order not found"):
+        shop.printing.print_kitchen_slip(shop.admin, 99999)
+
+    first = shop.printing.print_kitchen_slip(actor_with(shop, "pos.use"), order.id)
+    assert first.status == "preview" and first.is_reprint is False
+    reprint = shop.printing.print_kitchen_slip(
+        actor_with(shop, "sales.view"), order.id, is_reprint=True
+    )
+    assert reprint.status == "preview" and reprint.is_reprint is True
+    assert "*** REPRINT ***" in reprint.text
+    assert reprint.title.startswith("Reprint Kitchen")
+
+    shop.orders.cancel_order(shop.admin, order.id, "Customer left")
+    with pytest.raises(ForgeError, match="Cancelled orders cannot be sent"):
+        shop.printing.print_kitchen_slip(shop.admin, order.id)
+
+
 def test_print_test_page_requires_settings_permission_and_printer_name(shop: Shop) -> None:
     with pytest.raises(PermissionDenied):
         shop.printing.print_test_page(actor_with(shop, "pos.use"), "Front")

@@ -892,6 +892,53 @@ def test_dashboard_stats_come_from_recorded_transactions(pos: Pos) -> None:
     assert pos.orders.get_order(pending.id).status == "open"
 
 
+def test_dashboard_charts_summarise_recent_sales_today(pos: Pos) -> None:
+    empty = pos.orders.dashboard_charts()
+    assert len(empty["trend"]) == 7
+    assert all(point["total_paisa"] == 0 and point["order_count"] == 0 for point in empty["trend"])
+    assert empty["trend"][-1]["date"] == datetime.now().strftime("%Y-%m-%d")
+    assert [point["label"] for point in empty["trend"]][-1] == datetime.now().strftime("%a %d")
+    assert [item["method"] for item in empty["payment_mix"]] == ["cash", "card", "bank", "credit"]
+    assert all(item["amount_paisa"] == 0 for item in empty["payment_mix"])
+    assert [item["order_type"] for item in empty["order_type_mix"]] == ["takeaway", "delivery", "dine_in"]
+    assert all(item["count"] == 0 and item["total_paisa"] == 0 for item in empty["order_type_mix"])
+    assert empty["top_products"] == []
+
+    ali = pos.customers.create_customer(
+        pos.admin, name="Ali Khan", phone="0300-1234567", address="House 12"
+    )
+    takeaway = pos.save_takeaway(CartItemInput(pos.burger.id, 2))
+    pos.orders.checkout(pos.admin, takeaway.id, [PaymentInput("cash", 100000)])
+    delivery = pos.orders.save_order(
+        pos.admin,
+        order_type="delivery",
+        items=[CartItemInput(pos.cola.id, 1)],
+        customer_id=ali.id,
+        delivery_charge_paisa=5000,
+    )
+    pos.orders.checkout(pos.admin, delivery.id, [PaymentInput("card", 15000)])
+    dine_in = pos.orders.save_order(
+        pos.admin, order_type="dine_in", table_id=1, items=[CartItemInput(pos.burger.id, 1)]
+    )
+    pos.orders.checkout(pos.admin, dine_in.id, [PaymentInput("credit", 50000)], customer_id=ali.id)
+
+    charts = pos.orders.dashboard_charts()
+    assert [point["total_paisa"] for point in charts["trend"][:-1]] == [0] * 6
+    today_point = charts["trend"][-1]
+    assert today_point["total_paisa"] == 165000
+    assert today_point["order_count"] == 3
+    payments = {item["method"]: item["amount_paisa"] for item in charts["payment_mix"]}
+    assert payments == {"cash": 100000, "card": 15000, "bank": 0, "credit": 50000}
+    types = {item["order_type"]: (item["count"], item["total_paisa"]) for item in charts["order_type_mix"]}
+    assert types == {
+        "takeaway": (1, 100000),
+        "delivery": (1, 15000),
+        "dine_in": (1, 50000),
+    }
+    top = {item["name"]: (item["quantity"], item["total_paisa"]) for item in charts["top_products"]}
+    assert top == {"Zinger Burger": (3, 150000), "Cola 500ml": (1, 10000)}
+
+
 # ------------------------------------------------------------- made to order
 def test_made_to_order_product_skips_stock_checks_deduction_and_restore(pos: Pos) -> None:
     fresh = pos.catalog.create_product(

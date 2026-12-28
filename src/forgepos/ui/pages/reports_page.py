@@ -13,6 +13,7 @@ from forgepos.modules.reports import REPORT_DEFINITIONS, ReportDefinition, Repor
 from forgepos.ui.pages.base import BasePage
 from forgepos.ui.pages.common import autowrap
 from forgepos.ui.theme import COLORS, ui_font
+from forgepos.ui.widgets import ChartCanvas, chart_spec_for
 
 FILTER_LABELS: dict[str, str] = {
     "order_type": "Order type",
@@ -144,6 +145,37 @@ class ReportsPage(BasePage):
         self._summary_label.pack(fill="x", pady=(4, 6))
         autowrap(self._summary_label, 300)
 
+        # ---- chart (hidden for reports without a chartable series) ---------
+        self._chart_frame = tk.Frame(
+            result_card,
+            bg=COLORS["workspace"],
+            highlightbackground=COLORS["border_soft"],
+            highlightthickness=1,
+        )
+        chart_head = tk.Frame(self._chart_frame, bg=COLORS["workspace"])
+        chart_head.pack(fill="x", padx=8, pady=(5, 0))
+        self._chart_caption = tk.Label(
+            chart_head,
+            text="",
+            bg=COLORS["workspace"],
+            fg=COLORS["text"],
+            font=ui_font(9, "bold"),
+            anchor="w",
+        )
+        self._chart_caption.pack(side="left")
+        self._chart_hint = tk.Label(
+            chart_head,
+            text="",
+            bg=COLORS["workspace"],
+            fg=COLORS["muted"],
+            font=ui_font(8),
+            anchor="e",
+        )
+        self._chart_hint.pack(side="right")
+        self._chart = ChartCanvas(self._chart_frame, height=150)
+        self._chart.pack(fill="x", padx=4, pady=(0, 4))
+        self._chart_frame.pack_forget()
+
         preview_box = tk.Frame(
             result_card,
             bg=COLORS["soft"],
@@ -191,6 +223,7 @@ class ReportsPage(BasePage):
         self._result_title_var.set("Report preview")
         self._result_meta_var.set("Choose filters and press Generate.")
         self._summary_var.set("")
+        self._hide_chart()
         self._set_status("", error=False)
         self._build_filters(definition)
         self._show_placeholder(
@@ -351,6 +384,35 @@ class ReportsPage(BasePage):
             return [("—", None)]
         return [("—", None)]
 
+    # ------------------------------------------------------------------ chart
+    def _hide_chart(self) -> None:
+        self._chart.set_spec(None)
+        self._chart_frame.pack_forget()
+
+    def _show_chart(self, report: ReportResult) -> None:
+        spec = chart_spec_for(report)
+        if spec is None:
+            self._hide_chart()
+            return
+        labels = {
+            "bar": "Bar chart — value by row",
+            "line": "Line chart — balance trend",
+            "donut": "Donut chart — share of total",
+            "hbar": "Horizontal bars — ranked by value",
+        }
+        note = labels.get(spec.kind, "Chart")
+        if spec.kind == "hbar" and len(spec.labels) <= 10:
+            note += " (top 10)"
+        elif spec.kind == "donut" and "Other" in spec.labels:
+            note += " (top 5 + other)"
+        self._chart_caption.configure(text=f"Chart — {report.title}")
+        self._chart_hint.configure(text=note)
+        if not self._chart_frame.winfo_manager():
+            self._chart_frame.pack(
+                fill="x", pady=(0, 8), after=self._summary_label
+            )
+        self._chart.set_spec(spec)
+
     # ---------------------------------------------------------------- preview
     def _show_placeholder(self, message: str) -> None:
         self._preview.configure(state="normal")
@@ -413,6 +475,7 @@ class ReportsPage(BasePage):
         if report.notes:
             summary_bits.append("  ".join(report.notes))
         self._summary_var.set("   ·   ".join(summary_bits))
+        self._show_chart(report)
         self._show_text(report.to_text(width=104))
         return report
 

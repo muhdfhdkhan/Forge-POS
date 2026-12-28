@@ -6,8 +6,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from forgepos.modules.purchases import EXPENSE_CATEGORIES, EXPENSE_PAID_FROM_LABELS
-from forgepos.ui.pages.common import parse_money
-from forgepos.ui.widgets.dialogs import ModalDialog
+from forgepos.ui.widgets.dialogs import ModalDialog, parse_money
 
 
 class ExpenseDialog(ModalDialog):

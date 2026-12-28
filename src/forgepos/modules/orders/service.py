@@ -18,7 +18,7 @@ from __future__ import annotations
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from sqlite3 import Row
 
@@ -484,6 +484,107 @@ class OrderService:
             "out_of_stock": out_of_stock,
             "active_customers": active_customers,
             "credit_outstanding_paisa": credit_outstanding,
+        }
+
+    def dashboard_charts(self) -> dict[str, object]:
+        """Read-only chart series for the dashboard.
+
+        Returns the last seven days of completed sales, today's payment mix,
+        today's order-type mix and today's top five products by quantity.
+        """
+        today = datetime.now().date()
+        days = [today - timedelta(days=offset) for offset in range(6, -1, -1)]
+        start = days[0].isoformat()
+        end = today.isoformat()
+        with closing(self._db.connect()) as conn:
+            totals = {
+                str(row["day"]): (int(row["total"]), int(row["orders"]))
+                for row in conn.execute(
+                    """
+                    SELECT date(completed_at) AS day, COALESCE(SUM(total_paisa), 0) AS total,
+                           COUNT(*) AS orders
+                    FROM orders
+                    WHERE status = 'completed' AND date(completed_at) BETWEEN ? AND ?
+                    GROUP BY date(completed_at)
+                    """,
+                    (start, end),
+                )
+            }
+            payment_rows = conn.execute(
+                """
+                SELECT p.method, COALESCE(SUM(p.amount_paisa), 0) AS total
+                FROM payments p JOIN orders o ON o.id = p.order_id
+                WHERE o.status = 'completed' AND date(o.completed_at) = date('now', 'localtime')
+                GROUP BY p.method
+                """
+            ).fetchall()
+            type_rows = conn.execute(
+                """
+                SELECT order_type, COUNT(*) AS orders, COALESCE(SUM(total_paisa), 0) AS total
+                FROM orders
+                WHERE status = 'completed' AND date(completed_at) = date('now', 'localtime')
+                GROUP BY order_type
+                """
+            ).fetchall()
+            product_rows = conn.execute(
+                """
+                SELECT oi.product_name AS name, SUM(oi.quantity) AS qty,
+                       SUM(oi.line_total_paisa) AS total
+                FROM order_items oi JOIN orders o ON o.id = oi.order_id
+                WHERE o.status = 'completed' AND date(o.completed_at) = date('now', 'localtime')
+                GROUP BY oi.product_name
+                ORDER BY qty DESC, total DESC, oi.product_name COLLATE NOCASE
+                LIMIT 5
+                """
+            ).fetchall()
+
+        trend = []
+        for day in days:
+            total, count = totals.get(day.isoformat(), (0, 0))
+            trend.append(
+                {
+                    "date": day.isoformat(),
+                    "label": day.strftime("%a %d"),
+                    "total_paisa": total,
+                    "order_count": count,
+                }
+            )
+        payment_totals = {method: 0 for method in PAYMENT_METHOD_LABELS}
+        for row in payment_rows:
+            payment_totals[str(row["method"])] = int(row["total"])
+        type_map = {
+            str(row["order_type"]): (int(row["orders"]), int(row["total"]))
+            for row in type_rows
+        }
+        order_type_mix = [
+            {
+                "order_type": key,
+                "label": ORDER_TYPE_LABELS[key],
+                "count": type_map.get(key, (0, 0))[0],
+                "total_paisa": type_map.get(key, (0, 0))[1],
+            }
+            for key in ORDER_TYPE_LABELS
+        ]
+        top_products = [
+            {
+                "name": str(row["name"]),
+                "quantity": int(row["qty"]),
+                "total_paisa": int(row["total"]),
+            }
+            for row in product_rows
+        ]
+        return {
+            "trend": trend,
+            "payment_mix": [
+                {
+                    "method": key,
+                    "label": label,
+                    "amount_paisa": payment_totals.get(key, 0),
+                }
+                for key, label in PAYMENT_METHOD_LABELS.items()
+            ],
+            "order_type_mix": order_type_mix,
+            "top_products": top_products,
         }
 
     def quote_totals(
