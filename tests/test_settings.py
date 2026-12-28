@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -207,3 +208,48 @@ def test_activation_email_settings_store_password_obfuscated(
     settings.update(admin, {"restaurant_name": "Still Here", "smtp_password": ""})
     assert settings.get("smtp_password") == "abcd efgh ijkl mnop"
     assert settings.get("restaurant_name") == "Still Here"
+
+
+def test_logo_upload_copies_valid_image_into_data_folder(
+    settings: SettingsService, admin, tmp_path: Path, monkeypatch
+) -> None:
+    from PIL import Image
+
+    monkeypatch.setenv("FORGEPOS_DATA_DIR", str(tmp_path / "data"))
+    source = tmp_path / "my logo.jpg"
+    Image.new("RGB", (60, 30), (200, 30, 30)).save(source)
+
+    updated = settings.update(admin, {"restaurant_logo": str(source)})
+    stored = Path(updated["restaurant_logo"])
+    assert stored.is_file()
+    assert stored.parent == tmp_path / "data" / "branding"
+    assert stored != source
+    assert settings.get("restaurant_logo") == str(stored)
+
+    # Saving the stored path again keeps the same copy.
+    again = settings.update(admin, {"restaurant_logo": str(stored)})
+    assert Path(again["restaurant_logo"]) == stored
+
+    # Clearing the logo removes the copied file.
+    cleared = settings.update(admin, {"restaurant_logo": ""})
+    assert cleared["restaurant_logo"] == ""
+    assert not stored.exists()
+
+
+def test_logo_upload_rejects_missing_and_invalid_images(
+    settings: SettingsService, admin, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("FORGEPOS_DATA_DIR", str(tmp_path / "data"))
+    with pytest.raises(ForgeError, match="was not found"):
+        settings.update(admin, {"restaurant_logo": str(tmp_path / "missing.png")})
+
+    bad = tmp_path / "not-an-image.png"
+    bad.write_text("this is not a picture", encoding="utf-8")
+    with pytest.raises(ForgeError, match="not a valid image"):
+        settings.update(admin, {"restaurant_logo": str(bad)})
+
+    wrong_extension = tmp_path / "logo.txt"
+    wrong_extension.write_text("text", encoding="utf-8")
+    with pytest.raises(ForgeError, match="PNG, JPG"):
+        settings.update(admin, {"restaurant_logo": str(wrong_extension)})
+    assert settings.get("restaurant_logo") == ""

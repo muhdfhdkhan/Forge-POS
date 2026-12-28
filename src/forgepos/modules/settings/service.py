@@ -169,6 +169,15 @@ class SettingsService:
         if "currency_symbol" in cleaned and not cleaned["currency_symbol"]:
             raise ForgeError("Currency symbol is required.")
 
+        # ---- restaurant logo ----------------------------------------------
+        if "restaurant_logo" in cleaned:
+            from forgepos.core.branding import clear_stored_logos, store_logo
+
+            if cleaned["restaurant_logo"]:
+                cleaned["restaurant_logo"] = store_logo(cleaned["restaurant_logo"])
+            else:
+                clear_stored_logos()
+
         for flag in _BOOL_KEYS:
             if flag in cleaned:
                 cleaned[flag] = _normalise_bool(flag, cleaned[flag])

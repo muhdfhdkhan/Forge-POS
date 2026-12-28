@@ -15,8 +15,10 @@ from tkinter import messagebox, ttk
 from typing import TYPE_CHECKING, Callable
 
 from forgepos import APP_NAME
+from forgepos.core.branding import resolve_logo
 from forgepos.core.errors import ForgeError
 from forgepos.modules.auth import User
+from forgepos.ui.logo import load_logo_photo
 from forgepos.ui.pages import PAGE_CLASSES
 from forgepos.ui.theme import COLORS, ui_font
 
@@ -70,6 +72,8 @@ class MainView(ttk.Frame):
         self._header: tk.Frame | None = None
         self._nav: tk.Frame | None = None
         self._chrome_visible = True
+        self._brand_badge: tk.Frame | None = None
+        self._header_logo_photo: object | None = None
 
         self._nav_items = [item for item in NAV_ITEMS if self.user.has(item[2])]
         allowed = {key for key, _label, _permission in self._nav_items}
@@ -109,18 +113,12 @@ class MainView(ttk.Frame):
         header.grid_columnconfigure(1, weight=1)
         self._header = header
 
-        # Left: application identity
+        # Left: application identity (restaurant logo replaces the FP badge)
         left = tk.Frame(header, bg=COLORS["workspace"])
         left.grid(row=0, column=0, sticky="w", padx=16, pady=7)
-        tk.Label(
-            left,
-            text="FP",
-            bg=COLORS["primary"],
-            fg=COLORS["white"],
-            font=ui_font(13, "bold"),
-            padx=9,
-            pady=5,
-        ).pack(side="left")
+        self._brand_badge = tk.Frame(left, bg=COLORS["workspace"])
+        self._brand_badge.pack(side="left")
+        self._render_brand_badge(None)
         title_box = tk.Frame(left, bg=COLORS["workspace"])
         title_box.pack(side="left", padx=(11, 0))
         tk.Label(
@@ -323,13 +321,38 @@ class MainView(ttk.Frame):
         ).pack(anchor="w", pady=(4, 0))
 
     # ------------------------------------------------------------- header state
+    def _render_brand_badge(self, logo_path) -> None:
+        if self._brand_badge is None:
+            return
+        for child in self._brand_badge.winfo_children():
+            child.destroy()
+        self._header_logo_photo = None
+        photo = load_logo_photo(self._brand_badge, logo_path, 120, 40) if logo_path else None
+        if photo is not None:
+            self._header_logo_photo = photo
+            tk.Label(self._brand_badge, image=photo, bg=COLORS["workspace"]).pack()
+            return
+        tk.Label(
+            self._brand_badge,
+            text="FP",
+            bg=COLORS["primary"],
+            fg=COLORS["white"],
+            font=ui_font(13, "bold"),
+            padx=9,
+            pady=5,
+        ).pack()
+
     def refresh_header(self) -> None:
-        """Re-read the restaurant name from settings after a settings save."""
+        """Re-read the restaurant name and logo from settings after a save."""
         try:
-            name = self.services.settings.get("restaurant_name") or APP_NAME
+            settings = self.services.settings.get_all()
+            name = settings.get("restaurant_name") or APP_NAME
+            logo_path = resolve_logo(settings)
         except ForgeError:
             name = APP_NAME
+            logo_path = None
         self._brand_var.set(name)
+        self._render_brand_badge(logo_path)
 
     def refresh_shift_status(self) -> None:
         """Paint the register badge from the currently open shift, if any."""

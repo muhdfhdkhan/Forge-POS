@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "National Tech Forge" }]
 license = { text = "Proprietary — Copyright (c) 2026 National Tech Forge. All Rights Reserved." }
-dependencies = []
+dependencies = ["reportlab>=4.1", "openpyxl>=3.1", "Pillow>=10.3"]
 
 [project.gui-scripts]
 forgepos = "forgepos.app:main"

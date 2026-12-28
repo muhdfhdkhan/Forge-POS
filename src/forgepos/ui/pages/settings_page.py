@@ -6,9 +6,11 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable
 
+from forgepos.core.branding import resolve_logo, validate_logo_file
 from forgepos.core.errors import ForgeError
 from forgepos.modules.backup import BackupFile, format_size
 from forgepos.modules.settings.service import PRINT_MODES
+from forgepos.ui.logo import load_logo_photo
 from forgepos.ui.pages.base import BasePage
 from forgepos.ui.pages.common import ScrollArea
 from forgepos.ui.theme import COLORS, ui_font
@@ -147,7 +149,34 @@ class SettingsPage(BasePage):
         ttk.Button(
             logo_box, text="Browse…", style="SmallGhost.TButton", command=self._browse_logo, cursor="hand2"
         ).pack(side="left", padx=(6, 0))
-        add("Logo file", logo_box, hint="Optional PNG/JPG image saved with your restaurant profile.")
+        ttk.Button(
+            logo_box, text="Remove", style="SmallGhost.TButton", command=self._remove_logo, cursor="hand2"
+        ).pack(side="left", padx=(4, 0))
+        add(
+            "Logo file",
+            logo_box,
+            hint="Optional PNG/JPG image. It is copied into ForgePOS data and shown in the header and on customer receipts.",
+        )
+        self._logo_photo: object | None = None
+        logo_preview = tk.Frame(
+            grid,
+            bg=COLORS["soft"],
+            highlightbackground=COLORS["border_soft"],
+            highlightthickness=1,
+            height=78,
+        )
+        logo_preview.grid_propagate(False)
+        logo_preview.configure(width=190)
+        self._logo_preview_label = tk.Label(
+            logo_preview,
+            bg=COLORS["soft"],
+            fg=COLORS["muted"],
+            font=ui_font(9),
+            text="No logo selected",
+        )
+        self._logo_preview_label.pack(expand=True)
+        add("", logo_preview, stretch=False)
+        self._refresh_logo_preview()
 
     def _build_receipt(self, column: ttk.Frame) -> None:
         receipt = self.card(column, padding=(12, 10))
@@ -580,8 +609,59 @@ class SettingsPage(BasePage):
         ]
         self._activation_status_var.set("\n".join(lines))
 
+    def _activation_values(self) -> dict[str, str]:
+        values: dict[str, str] = {
+            "license_email": self.license_email_var.get(),
+            "smtp_host": self.smtp_host_var.get(),
+            "smtp_port": self.smtp_port_var.get(),
+            "smtp_username": self.smtp_username_var.get(),
+        }
+        password = self.smtp_password_var.get().strip()
+        if password:
+            values["smtp_password"] = password
+        return values
+
+    def _persist_activation_settings(self) -> bool:
+        """Save the activation fields and sync the install-folder config.
+
+        Used by Send Test Email so the owner can type the Gmail details and
+        test them without clicking Save Settings first. Returns False and shows
+        the reason on the activation note when saving fails.
+        """
+        try:
+            updated = self.services.settings.update(self.user, self._activation_values())
+        except (ForgeError, ValueError) as exc:
+            self._set_activation_note(str(exc), error=True)
+            return False
+        config = self.services.settings.smtp_config()
+        complete = bool(
+            str(config.get("owner_email") or "").strip()
+            and str(config.get("username") or "").strip()
+            and str(config.get("password") or "")
+        )
+        if complete:
+            try:
+                self.services.licensing.sync_from_settings(self.user)
+            except (ForgeError, ValueError, OSError) as exc:
+                self._set_activation_note(
+                    f"Activation settings saved, but the activation config could not be written: {exc}",
+                    error=True,
+                )
+                return False
+        self._activation_original = {
+            "license_email": updated.get("license_email", ""),
+            "smtp_host": updated.get("smtp_host", "smtp.gmail.com"),
+            "smtp_port": updated.get("smtp_port", "587"),
+            "smtp_username": updated.get("smtp_username", ""),
+        }
+        self.smtp_password_var.set("")
+        self._refresh_activation_status()
+        return True
+
     def _send_test_email(self) -> None:
         self._set_activation_note("Sending test e-mail…", error=False)
+        if not self._persist_activation_settings():
+            return
         try:
             result = self.services.licensing.send_test_email(self.user)
         except (ForgeError, ValueError, OSError) as exc:
@@ -696,14 +776,48 @@ class SettingsPage(BasePage):
 
         return grid, add
 
+    def _refresh_logo_preview(self) -> None:
+        if not hasattr(self, "_logo_preview_label"):
+            return
+        configured = self.logo_var.get().strip()
+        path = resolve_logo(configured)
+        self._logo_photo = None
+        if path is not None:
+            photo = load_logo_photo(self._logo_preview_label, path, 180, 70)
+            if photo is not None:
+                self._logo_photo = photo
+                self._logo_preview_label.configure(image=photo, text="", fg=COLORS["text"])
+                return
+        if configured:
+            self._logo_preview_label.configure(
+                image="", text="Logo file not found or not a valid image", fg=COLORS["error"]
+            )
+        else:
+            self._logo_preview_label.configure(
+                image="", text="No logo selected", fg=COLORS["muted"]
+            )
+
     def _browse_logo(self) -> None:
         path = filedialog.askopenfilename(
-            parent=self,
+            parent=self.winfo_toplevel(),
             title="Choose restaurant logo",
             filetypes=[("Image files", "*.png *.jpg *.jpeg *.gif *.bmp"), ("All files", "*.*")],
         )
-        if path:
-            self.logo_var.set(path)
+        if not path:
+            return
+        try:
+            validated = validate_logo_file(path)
+        except ForgeError as exc:
+            self._set_status(str(exc), error=True)
+            return
+        self.logo_var.set(str(validated))
+        self._refresh_logo_preview()
+        self._set_status("Logo selected. Click Save Settings to apply it.", error=False)
+
+    def _remove_logo(self) -> None:
+        self.logo_var.set("")
+        self._refresh_logo_preview()
+        self._set_status("Logo removed. Click Save Settings to apply it.", error=False)
 
     def _browse_backup(self) -> None:
         path = filedialog.askdirectory(parent=self, title="Choose backup folder")
@@ -754,6 +868,8 @@ class SettingsPage(BasePage):
             self._set_status(str(exc), error=True)
             return
         self.symbol = updated.get("currency_symbol") or "Rs."
+        self.logo_var.set(updated.get("restaurant_logo", ""))
+        self._refresh_logo_preview()
         self.shell.refresh_header()
 
         synced = False

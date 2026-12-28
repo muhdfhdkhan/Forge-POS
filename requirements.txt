@@ -2,10 +2,10 @@
 # Tkinter/ttk, sqlite3, hashlib and smtplib ship with Python 3.10+ and need no install.
 reportlab>=4.1
 openpyxl>=3.1
+Pillow>=10.3
 
 # Packaging (Windows .exe / installer)
 pyinstaller>=6.6
 
-# Development / testing (Pillow is only used by icon and demo-image tooling)
+# Development / testing
 pytest>=8.0
-Pillow>=10.3
