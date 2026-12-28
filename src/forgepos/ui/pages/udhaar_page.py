@@ -496,6 +496,7 @@ class UdhaarPage(BasePage):
     def _build_customers(self) -> None:
         self._c_search_var = tk.StringVar()
         self._c_balance_only_var = tk.BooleanVar(value=False)
+        self._c_include_inactive_var = tk.BooleanVar(value=True)
         self._c_summary_var = tk.StringVar(value="")
         self._c_title_var = tk.StringVar(value="Select a customer")
         self._c_sub_var = tk.StringVar(
@@ -518,11 +519,18 @@ class UdhaarPage(BasePage):
         opts.pack(fill="x", pady=(6, 6))
         ttk.Checkbutton(
             opts,
-            text="Only customers with outstanding udhaar",
+            text="Only with outstanding udhaar",
             variable=self._c_balance_only_var,
             style="Form.TCheckbutton",
             command=self._load_customers,
         ).pack(side="left")
+        ttk.Checkbutton(
+            opts,
+            text="Include inactive",
+            variable=self._c_include_inactive_var,
+            style="Form.TCheckbutton",
+            command=self._load_customers,
+        ).pack(side="left", padx=(12, 0))
         tk.Label(
             left,
             textvariable=self._c_summary_var,
@@ -543,6 +551,7 @@ class UdhaarPage(BasePage):
         )
         wrap.pack(fill="both", expand=True)
         self._c_tree.tag_configure("owes", foreground=COLORS["occupied_text"])
+        self._c_tree.tag_configure("inactive", foreground=COLORS["muted"])
         self._c_tree.bind("<<TreeviewSelect>>", lambda _event: self._on_customer_selected())
 
         actions = ttk.Frame(left, style="Card.TFrame")
@@ -605,6 +614,7 @@ class UdhaarPage(BasePage):
             accounts = self.services.udhaar.list_customer_accounts(
                 self.user,
                 search=self._c_search_var.get().strip() or None,
+                include_inactive=self._c_include_inactive_var.get(),
                 only_with_balance=self._c_balance_only_var.get(),
             )
         except (ForgeError, ValueError) as exc:
@@ -616,6 +626,8 @@ class UdhaarPage(BasePage):
             tags: tuple[str, ...] = ("odd",) if index % 2 else ()
             if account.balance_paisa > 0:
                 tags += ("owes",)
+            if not account.is_active:
+                tags += ("inactive",)
             self._c_tree.insert(
                 "",
                 "end",
@@ -653,8 +665,9 @@ class UdhaarPage(BasePage):
         self._selected_customer_id = account.id
         self._c_title_var.set(account.name)
         phone = account.phone or "No phone number"
+        state = "" if account.is_active else "  ·  Inactive"
         self._c_sub_var.set(
-            f"{phone}  ·  Outstanding udhaar {self.money(account.balance_paisa)}"
+            f"{phone}{state}  ·  Outstanding udhaar {self.money(account.balance_paisa)}"
         )
         try:
             entries = self.services.udhaar.get_customer_ledger(self.user, account.id)
@@ -721,7 +734,7 @@ class UdhaarPage(BasePage):
     def _build_employees(self) -> None:
         self._e_search_var = tk.StringVar()
         self._e_balance_only_var = tk.BooleanVar(value=False)
-        self._e_include_inactive_var = tk.BooleanVar(value=False)
+        self._e_include_inactive_var = tk.BooleanVar(value=True)
         self._e_summary_var = tk.StringVar(value="")
         self._e_title_var = tk.StringVar(value="Select an employee")
         self._e_sub_var = tk.StringVar(

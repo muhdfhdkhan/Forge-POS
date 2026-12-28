@@ -545,3 +545,52 @@ def test_employee_advance_validation_listing_and_adjustments(shop: Shop) -> None
     assert repaid.balance_after_paisa == 0 and shop.advance() == 0
     with pytest.raises(ForgeError, match="Staff account not found"):
         shop.udhaar.get_employee_ledger(shop.admin, 99999)
+    with pytest.raises(ForgeError, match="Staff account not found"):
+        shop.udhaar.get_employee_account(shop.admin, 99999)
+
+
+def test_ledger_views_work_from_customer_and_user_pages_and_cover_every_account(
+    shop: Shop,
+) -> None:
+    shop.credit_sale()  # Ali Raza owes Rs. 1,000.00
+    shop.udhaar.record_employee_advance(shop.admin, shop.staff.id, 100000, reason="Advance")
+
+    # The Customers page holds customers.manage, not udhaar.manage.
+    customer_viewer = actor_with("customers.manage")
+    assert shop.udhaar.get_customer_account(customer_viewer, shop.customer.id).balance_paisa == 100000
+    assert len(shop.udhaar.get_customer_ledger(customer_viewer, shop.customer.id)) == 1
+    with pytest.raises(PermissionDenied):
+        shop.udhaar.receive_customer_payment(customer_viewer, shop.customer.id, 1000)
+    with pytest.raises(PermissionDenied):
+        shop.udhaar.list_customer_accounts(customer_viewer)
+    with pytest.raises(PermissionDenied):
+        shop.udhaar.get_employee_ledger(customer_viewer, shop.staff.id)
+
+    # The Users & Roles page holds users.manage, not udhaar.manage.
+    staff_viewer = actor_with("users.manage")
+    account = shop.udhaar.get_employee_account(staff_viewer, shop.staff.id)
+    assert account.advance_balance_paisa == 100000 and account.full_name == "Sara Cashier"
+    assert len(shop.udhaar.get_employee_ledger(staff_viewer, shop.staff.id)) == 1
+    with pytest.raises(PermissionDenied):
+        shop.udhaar.record_employee_advance(staff_viewer, shop.staff.id, 1000, reason="x")
+    with pytest.raises(PermissionDenied):
+        shop.udhaar.list_employee_accounts(staff_viewer)
+    with pytest.raises(PermissionDenied):
+        shop.udhaar.get_customer_ledger(staff_viewer, shop.customer.id)
+
+    # Unrelated permissions still cannot read either ledger.
+    sales_only = actor_with("sales.view")
+    with pytest.raises(PermissionDenied):
+        shop.udhaar.get_customer_ledger(sales_only, shop.customer.id)
+    with pytest.raises(PermissionDenied):
+        shop.udhaar.get_employee_account(sales_only, shop.staff.id)
+    with pytest.raises(PermissionDenied):
+        shop.udhaar.get_employee_ledger(sales_only, shop.staff.id)
+
+    # Every customer and employee has a ledger; the built-in Walk-in Customer is simply empty.
+    walk_in = shop.udhaar.get_customer_account(shop.admin, 1)
+    assert walk_in.name == "Walk-in Customer" and walk_in.balance_paisa == 0
+    assert shop.udhaar.get_customer_ledger(shop.admin, 1) == []
+    admin_account = shop.udhaar.get_employee_account(shop.admin, shop.admin.id)
+    assert admin_account.username == "admin"
+    assert shop.udhaar.get_employee_ledger(shop.admin, shop.admin.id) == []

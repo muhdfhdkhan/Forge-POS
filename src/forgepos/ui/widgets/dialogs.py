@@ -79,6 +79,7 @@ class ModalDialog(tk.Toplevel):
         on_save: Callable[[], object] | None = None,
         subtitle: str | None = None,
         cancel_text: str | None = "Cancel",
+        show_save: bool = True,
     ) -> None:
         super().__init__(parent)
         self.withdraw()
@@ -127,10 +128,12 @@ class ModalDialog(tk.Toplevel):
                 footer, text=cancel_text, style="Ghost.TButton", command=self.cancel, cursor="hand2"
             )
             self.cancel_button.pack(side="right")
-        self.save_button = ttk.Button(
-            footer, text=save_text, style="Primary.TButton", command=self.submit, cursor="hand2"
-        )
-        self.save_button.pack(side="right", padx=(0, 8))
+        self.save_button: ttk.Button | None = None
+        if show_save:
+            self.save_button = ttk.Button(
+                footer, text=save_text, style="Primary.TButton", command=self.submit, cursor="hand2"
+            )
+            self.save_button.pack(side="right", padx=(0, 8))
 
         self.bind("<Escape>", lambda _event: self.cancel())
         self.protocol("WM_DELETE_WINDOW", self.cancel)

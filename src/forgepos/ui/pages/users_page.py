@@ -10,7 +10,7 @@ from forgepos.modules.auth import User
 from forgepos.ui.pages.base import BasePage
 from forgepos.ui.pages.common import short_datetime
 from forgepos.ui.theme import COLORS
-from forgepos.ui.widgets import ModalDialog
+from forgepos.ui.widgets import EmployeeLedgerDialog, ModalDialog
 
 
 class UserDialog(ModalDialog):
@@ -175,6 +175,9 @@ class UsersPage(BasePage):
         ttk.Button(
             toolbar, text="Add User", style="SmallPrimary.TButton", command=self._add_user, cursor="hand2"
         ).pack(side="right", padx=(0, 6))
+        ttk.Button(
+            toolbar, text="View Ledger", style="SmallGhost.TButton", command=self._view_ledger, cursor="hand2"
+        ).pack(side="right", padx=(0, 6))
 
         table_card = self.card(self, padding=(12, 9))
         table_card.pack(fill="both", expand=True, padx=16, pady=(10, 12))
@@ -248,6 +251,15 @@ class UsersPage(BasePage):
         )
         if created is not None:
             self._load(select_id=getattr(created, "id", None))
+
+    def _view_ledger(self) -> None:
+        employee = self._selected_user()
+        if employee is None:
+            self.show_error(ForgeError("Select a user to view their ledger."))
+            return
+        EmployeeLedgerDialog.show(
+            self, services=self.services, user=self.user, employee=employee
+        )
 
     def _edit_user(self) -> None:
         editing = self._selected_user()

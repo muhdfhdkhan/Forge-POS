@@ -26,7 +26,7 @@ from forgepos.core.database import Database
 from forgepos.core.errors import ForgeError
 from forgepos.core.money import format_amount
 from forgepos.modules.auth.models import ROLE_LABELS
-from forgepos.modules.auth.permissions import require_permission
+from forgepos.modules.auth.permissions import require_any_permission, require_permission
 
 PAYMENT_METHOD_LABELS: dict[str, str] = {
     "cash": "Cash",
@@ -288,7 +288,7 @@ class UdhaarService:
             return [CustomerAccount.from_row(row) for row in conn.execute(sql, params)]
 
     def get_customer_account(self, actor: object, customer_id: int) -> CustomerAccount:
-        require_permission(actor, "udhaar.manage")
+        require_any_permission(actor, "udhaar.manage", "customers.manage")
         with closing(self._db.connect()) as conn:
             row = conn.execute(
                 """
@@ -315,7 +315,8 @@ class UdhaarService:
     def get_customer_ledger(
         self, actor: object, customer_id: int, *, limit: int = 500
     ) -> list[CustomerLedgerEntry]:
-        require_permission(actor, "udhaar.manage")
+        # Reading the ledger is also allowed from the Customers page.
+        require_any_permission(actor, "udhaar.manage", "customers.manage")
         limit = max(1, min(int(limit), 2000))
         with closing(self._db.connect()) as conn:
             customer = conn.execute(
@@ -539,6 +540,20 @@ class UdhaarService:
         with closing(self._db.connect()) as conn:
             return [EmployeeAccount.from_row(row) for row in conn.execute(sql, params)]
 
+    def get_employee_account(self, actor: object, user_id: int) -> EmployeeAccount:
+        require_any_permission(actor, "udhaar.manage", "users.manage")
+        with closing(self._db.connect()) as conn:
+            row = conn.execute(
+                """
+                SELECT id, username, full_name, role, is_active, advance_balance_paisa
+                FROM users WHERE id = ?
+                """,
+                (user_id,),
+            ).fetchone()
+        if row is None:
+            raise ForgeError("Staff account not found.")
+        return EmployeeAccount.from_row(row)
+
     @staticmethod
     def _employee_entry(conn: sqlite3.Connection, entry_id: int) -> EmployeeLedgerEntry:
         row = conn.execute(
@@ -551,7 +566,8 @@ class UdhaarService:
     def get_employee_ledger(
         self, actor: object, user_id: int, *, limit: int = 500
     ) -> list[EmployeeLedgerEntry]:
-        require_permission(actor, "udhaar.manage")
+        # Reading the ledger is also allowed from the Users & Roles page.
+        require_any_permission(actor, "udhaar.manage", "users.manage")
         limit = max(1, min(int(limit), 2000))
         with closing(self._db.connect()) as conn:
             user = conn.execute("SELECT id FROM users WHERE id = ?", (user_id,)).fetchone()

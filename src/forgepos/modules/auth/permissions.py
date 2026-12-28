@@ -57,6 +57,15 @@ def require_permission(user: object, permission: str) -> None:
         )
 
 
+def require_any_permission(user: object, *permissions: str) -> None:
+    """Raise ``PermissionDenied`` unless the user holds at least one permission."""
+    if not any(has_permission(user, permission) for permission in permissions):
+        raise PermissionDenied(
+            "You do not have permission to perform this action. "
+            "Ask an administrator if you need access."
+        )
+
+
 def parse_permissions(raw: str | None) -> frozenset[str]:
     """Parse the JSON permission list stored on a role row."""
     import json

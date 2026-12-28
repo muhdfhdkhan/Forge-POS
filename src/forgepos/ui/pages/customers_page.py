@@ -9,7 +9,7 @@ from forgepos.core.errors import ForgeError
 from forgepos.modules.customers import Customer
 from forgepos.ui.pages.base import BasePage
 from forgepos.ui.theme import COLORS
-from forgepos.ui.widgets import ModalDialog
+from forgepos.ui.widgets import CustomerLedgerDialog, ModalDialog
 
 
 class CustomerDialog(ModalDialog):
@@ -103,6 +103,9 @@ class CustomersPage(BasePage):
         ttk.Button(
             toolbar, text="Add Customer", style="SmallPrimary.TButton", command=self._add_customer, cursor="hand2"
         ).pack(side="right", padx=(0, 6))
+        ttk.Button(
+            toolbar, text="View Ledger", style="SmallGhost.TButton", command=self._view_ledger, cursor="hand2"
+        ).pack(side="right", padx=(0, 6))
 
         table_card = self.card(self, padding=(12, 9))
         table_card.pack(fill="both", expand=True, padx=16, pady=(10, 12))
@@ -185,6 +188,15 @@ class CustomersPage(BasePage):
         created = CustomerDialog.show(self, services=self.services, user=self.user)
         if created is not None:
             self._load(select_id=getattr(created, "id", None))
+
+    def _view_ledger(self) -> None:
+        customer = self._selected_customer()
+        if customer is None:
+            self.show_error(ForgeError("Select a customer to view their ledger."))
+            return
+        CustomerLedgerDialog.show(
+            self, services=self.services, user=self.user, customer=customer
+        )
 
     def _edit_customer(self) -> None:
         customer = self._selected_customer()
