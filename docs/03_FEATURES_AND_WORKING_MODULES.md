@@ -6,8 +6,9 @@ This document describes what each module does, how a user operates it, its busin
 > Orders, Sales, Products, Purchases, Expenses, Customers, Udhaar, Reports, Register,
 > Users & Roles, Settings), the restaurant logo is validated and copied into the ForgePOS
 > data folder (shown in the header, the receipt preview and printed on customer receipts),
-> and printing sends raw ESC/POS to the configured Windows printer with preview mode when
-> no printer is set. POS opens full screen; a **Dine-in Orders** rail button opens a popup
+> and printing auto-detects raw ESC/POS thermal printers versus Windows GDI rendering for
+> office, PDF and OneNote printers (with a manual override in Settings), using preview
+> mode when no printer is set. POS opens full screen; a **Dine-in Orders** rail button opens a popup
 > listing only open dine-in orders; the dine-in flow saves first (with a larger blue
 > **Save Order** button) and then offers a kitchen slip or new order; the
 > checkout popup is a simple Cash / Online / Udhaar chooser; Dashboard and Reports include
@@ -281,6 +282,14 @@ Buttons: Customer Receipt, Kitchen Token, Both, Print Later, Cancel.
   **Change Printers** for `settings.manage` users and a **Print** button). First print
   needs `pos.use`, reprint needs `sales.view`; cancelled orders are rejected. Failures
   are shown inline in the dialog and logged in `print_jobs`.
+- As built, print transport auto-detects thermal receipt printers (`raw` ESC/POS) versus
+  office/virtual printers (`gdi` Windows driver); Settings > Printing method can force
+  Auto, raw ESC/POS or GDI graphics. Raw output uses the PC437 code page, default line
+  spacing, bold headings/totals and retries partial spooler writes; GDI output renders a
+  centred 80 mm/58 mm fixed-width column with drawn separators, bold emphasis, logos and
+  automatic pagination. Long restaurant/supplier names and detail values wrap instead of
+  truncating, detail fields align to a 10-column value margin, and the test page shows
+  the printer, method and date.
 
 ## 8. Sales module
 
@@ -571,7 +580,8 @@ Tables:
 - Table list, capacity, active status.
 
 Printing:
-- Receipt width, customer printer, kitchen printer, copies, kitchen price visibility, test print.
+- Printing method (Auto / Thermal raw ESC/POS / Windows printer driver), receipt width,
+  customer printer, kitchen printer, copies, kitchen price visibility, test print.
 
 Register:
 - Closing time, reminder, grace period, variance approval, reopen permission.
