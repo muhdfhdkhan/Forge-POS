@@ -13,11 +13,11 @@ internet connection and no cloud account are required.
 > save-first kitchen-slip flow and simple Cash / Online / Udhaar checkout, printing
 > (customer receipts, kitchen slips, purchase vouchers, reports), open orders, sales
 > history with reopen/void, products & categories including made-to-order items,
-> suppliers, purchases, stock, quick expenses, customers, customer udhaar and employee
-> advance ledgers, dashboard and report charts, 20 reports with CSV/PDF/Excel export,
-> register shifts, users & roles, settings, scheduled backups / restore / software reset,
-> and machine-bound activation with e-mailed OTP. Ships with a Windows installer and a
-> portable zip.
+> suppliers, purchases, stock, a dedicated Expense module linked to POS and P&L, customers,
+> customer udhaar and employee advance ledgers, dashboard and report charts, 21 reports
+> (including Profit & Loss) with CSV/PDF/Excel export, register shifts, users & roles,
+> settings, scheduled backups / upload & restore / software reset, and machine-bound
+> activation with e-mailed OTP. Ships with a Windows installer and a portable zip.
 
 ---
 
@@ -56,10 +56,16 @@ copied to another computer (Send OTP → 6-digit code e-mailed to the owner → 
   reprints marked `*** REPRINT ***`. The restaurant logo is printed at the top of
   customer receipts (and shown in the receipt preview). With no printer selected the
   text is shown as a preview and the job is logged; a printer failure never loses a sale.
-- **Purchases, suppliers, stock & expenses** — supplier directory, stock purchases
-  (linked products or free-text items) that raise stock in one transaction, purchase
-  voids that reverse stock, supplier payables, business expense recording, and a quick
-  **Add Expense** action on the Dashboard, POS rail and Purchases page.
+- **Purchases, suppliers & stock** — supplier directory, stock purchases (linked
+  products or free-text items) that raise stock in one transaction, purchase voids that
+  reverse stock and supplier payables. Business expenses live in their own module.
+- **Expenses module** — a dedicated **Expenses** page for Rent, Electricity, Gas,
+  Internet, Repairs, Transport and Other expenses with date/category/method/status/search
+  filters, **Record Expense**, **Edit Selected** and **Void Selected**; cash expenses pay
+  from the open register shift, edits keep the drawer movement in step, and voids refund
+  cash into the open shift without deleting history. The shared **Add Expense** dialog on
+  the Dashboard and POS rail records into this same module (and POS has an **Expenses**
+  shortcut); voided expenses are excluded from Expense Summary and Profit & Loss.
 - **Dashboard & report charts** — the Dashboard shows a 7-day sales line chart, a
   today's payment-mix donut and a top-products bar chart; Reports draws a chart above
   the preview for reports with a chartable series (bar, line, horizontal bar or donut).
@@ -72,14 +78,16 @@ copied to another computer (Send OTP → 6-digit code e-mailed to the owner → 
   payments, reprint receipts/kitchen slips, **reopen** a sale back onto the POS for
   editing, or **void** it with a mandatory reason. Reversal restores stock, refunds
   cash, credits back udhaar, frees the table and keeps the invoice number.
-- **Reports** — 20 built-in reports across sales, payments, discounts, voids,
+- **Reports** — 21 built-in reports across sales, payments, discounts, voids,
   purchases, supplier balances, stock, low stock, stock movements, customer/employee
-  ledgers, expenses and register shifts. Preview on screen, print, or export to
-  **CSV, PDF or Excel**.
-- **Backups, restore & reset** — one-click backup, one or more daily scheduled backup
-  times, any folder on the computer (or the default data `backups` folder), retention
-  pruning, missed slots caught up on next launch, admin-only restore with pre-restore
-  safety backup and integrity checks, and a password-confirmed software reset.
+  ledgers, expenses, **Profit & Loss** and register shifts. Preview on screen, print, or
+  export to **CSV, PDF or Excel**.
+- **Backups, upload & restore, reset** — one-click backup, one or more daily scheduled
+  backup times, any folder on the computer (or the default data `backups` folder),
+  retention pruning, missed slots caught up on next launch, admin-only restore of a
+  managed backup or an **uploaded backup file** from anywhere on the PC (validated and
+  stored as an uploaded copy first) with a pre-restore safety backup and integrity
+  checks, and a password-confirmed software reset.
 - **Activation & licensing** — a hidden install marker + hardware-bound signed record
   are created silently on first run. If the program folder is copied to another
   computer, ForgePOS asks for a one-time code e-mailed to the owner's Gmail address.
@@ -110,7 +118,7 @@ copied to another computer (Send OTP → 6-digit code e-mailed to the owner → 
 | Backups | SQLite online backup API + `shutil` | Consistent live backups and restore |
 | Activation | Hardware fingerprint + Gmail SMTP (`smtplib`) | E-mailed OTP on copied installs |
 | Packaging | PyInstaller (onedir) + Inno Setup 6 | `.exe` folder, portable zip, installer |
-| Testing | pytest | 301 service, core and helper tests |
+| Testing | pytest | 322 service, core and helper tests |
 | Icons / demo tooling | Pillow (not required at runtime) | Brand icon and demo video frames |
 
 Runtime exports use ReportLab and OpenPyXL lazily, so the app starts even before those
@@ -176,7 +184,7 @@ The script reads the version from `src/forgepos/__init__.py`, runs pytest, build
 `release\ForgePOS-Setup-<version>.exe` with `packaging\ForgePOS.iss`.
 
 Bundled into the frozen build: SQL migrations, `assets/` (including the app icon),
-ReportLab and OpenPyXL. The exe icon and Windows version resource come from
+ReportLab, OpenPyXL and Pillow. The exe icon and Windows version resource come from
 `assets\icons\forgepos.ico` and `packaging\version_info.txt` — keep the version in
 `src/forgepos/__init__.py`, `pyproject.toml` and `packaging\version_info.txt` in step.
 
@@ -258,18 +266,19 @@ register/dashboard pages when something changes behind the user.
 
 | Nav item | Permission | What it does |
 |---|---|---|
-| **Dashboard** | `dashboard.view` | Today's sales, register state, open orders, table status, stock alerts, payment mix, udhaar outstanding, **sales / payment-mix / top-products charts**, recent sales and quick actions (including **Add Expense**) |
+| **Dashboard** | `dashboard.view` | Today's sales, register state, open orders, table status, stock alerts, payment mix, udhaar outstanding, **sales / payment-mix / top-products charts**, recent sales and quick actions (including **Add Expense** and **Expenses**) |
 | **POS** | `pos.use` | Full-screen product tiles with search/category filter, Takeaway / Delivery / Dine-in, table picker, customer picker, cart, discounts, hold/edit/open orders, save-first dine-in kitchen slip flow, simple checkout and payment |
 | **Orders** | `orders.manage` | Open orders with type filter, open in POS, cancel with mandatory reason, recent completed sales |
 | **Sales** | `sales.view` | Completed invoices with date/type/search filters and totals; sale details with items, payments, **Reprint**, **Reopen for Edit** and **Void Sale** |
 | **Products** | `products.manage` | Products and categories: add/edit/deactivate, SKU, price, stock, description, **Made to order** flag; stock edits write inventory movements |
-| **Purchases** | `purchases.manage` | Tabs for **Purchases** (new purchase, view/print voucher, void), **Suppliers** (add/edit/deactivate, balances) and **Expenses** (quick Add Expense and record business expenses) |
+| **Purchases** | `purchases.manage` | Tabs for **Purchases** (new purchase, view/print voucher, void) and **Suppliers** (add/edit/deactivate, balances); business expenses are in the dedicated **Expenses** module |
+| **Expenses** | `purchases.manage` | Business expenses: record, filter by date/category/paid-from/status/search, edit posted expenses, void with reason (cash refunded to the open shift); posted expenses feed reports and Profit & Loss |
 | **Customers** | `customers.manage` | Registered customer directory with add/edit/deactivate, phone, address, notes, udhaar balance and **View Ledger** |
 | **Udhaar** | `udhaar.manage` | Tabs for **Customer Udhaar** and **Employee Advances**: ledgers, receive payment / record advance / repayment / adjustments; inactive accounts included by default |
-| **Reports** | `reports.view` | 20 reports with filters, on-screen preview, **chart panel** for chartable series, **Print** and **Export…** (CSV, PDF, Excel) |
+| **Reports** | `reports.view` | 21 reports (including **Profit & Loss**) with filters, on-screen preview, **chart panel** for chartable series, **Print** and **Export…** (CSV, PDF, Excel) |
 | **Register** | `shifts.manage` | Open/close shifts, expected vs counted cash, variance note, cash movements in the shift, shift history, auto-close rule display |
 | **Users & Roles** | `users.manage` | Staff accounts, role assignment, activate/deactivate, password reset and **View Ledger** (employee advance ledger) |
-| **Settings** | `settings.manage` | Restaurant profile, receipt/currency, tax, register closing, printing, backups & restore, software reset, security & activation |
+| **Settings** | `settings.manage` | Restaurant profile, receipt/currency, tax, register closing, printing, backups & restore (including **Upload Backup & Restore…**), software reset, security & activation |
 
 Additional permissions: `sales.void` (reopen/void completed sales) and `reports.view`.
 
@@ -290,8 +299,8 @@ Seeded roles (migration 003 grants the expansion permissions):
 ### Dashboard
 Today's completed sales, order count, register state, open-order count, active tables,
 low/out-of-stock products, payment mix, udhaar outstanding and recent sales, with
-quick actions to open the register, start a POS order, jump to open orders or record
-an expense. Three chart cards sit above recent sales: **Last 7 Days Sales** (line),
+quick actions to open the register, start a POS order, jump to open orders, record an
+expense or open the **Expenses** module. Three chart cards sit above recent sales: **Last 7 Days Sales** (line),
 **Today's Payment Mix** (donut) and **Top Products Today** (horizontal bar).
 
 ### POS and payments
@@ -316,6 +325,10 @@ an expense. Three chart cards sit above recent sales: **Last 7 Days Sales** (lin
   orders (order number, table, item count, customer, total, saved time). Double-click or
   select an order and press **Open Order** to load it back into the POS; takeaway,
   delivery and completed orders are never shown there.
+- **Rail quick actions**: **Add Expense** opens the shared Expense dialog and records
+  the expense into the Expenses module; **Expenses** opens the Expenses page directly;
+  the **Add Expense** button on the Dashboard records into the same module, and the
+  Dashboard also has an **Expenses** quick action.
 - **Checkout popup**: total due and three large buttons — **Cash** (cash received
   pre-filled to the total, with live *Change to give* / *Short by*), **Online**
   (optional transfer reference) and **Udhaar** (choose an active registered customer
@@ -370,17 +383,35 @@ an expense. Three chart cards sit above recent sales: **Last 7 Days Sales** (lin
   the same transaction as the order/purchase. Out-of-stock products are disabled in POS.
 - Threshold-based low stock list on the dashboard and in reports.
 
-### Purchases, suppliers and expenses
+### Purchases and suppliers
 - **Suppliers**: name, contact person, phone, address, notes, active flag.
 - **Purchases**: supplier (optional), invoice reference, date, lines (product-linked
   lines add stock; free-text lines record cost only), quantity, unit, unit cost, paid
   from **Cash / Bank / Credit (payable)**. Creating a purchase updates stock, writes
   `inventory_movements` (`purchase`) and records payables for credit purchases;
   voiding requires a reason and reverses stock (never below zero) and payables.
-- **Expenses**: category, description, amount, paid from (Cash/Bank), payee, date,
-  notes; a quick **Add Expense** action is available on the Dashboard, the POS rail
-  and the Purchases page (shared `ExpenseDialog`). Expenses are recorded for reporting
-  and cannot be edited or deleted — adjustments are recorded separately.
+
+### Expenses
+- Dedicated module (`forgepos.modules.expenses.ExpenseService`) with its own
+  **Expenses** navigation page (permission `purchases.manage`); the Purchases page keeps
+  only Purchases and Suppliers tabs.
+- Fields: category (Rent, Electricity, Gas, Internet, Repairs, Transport, Other),
+  description, amount, paid from **Cash / Bank**, payee, notes. Expenses are never
+  deleted; posted records can be corrected and can be voided with a required reason.
+- **Cash** expenses need an open register shift and write a negative `expense` cash
+  movement. Editing a cash expense updates that movement (or removes it when changed to
+  Bank); changing Bank to Cash needs an open shift and writes a new movement. Cash
+  amount/method edits are blocked once the original shift is closed; non-cash fields
+  (description, payee, notes, category) stay editable.
+- **Voiding** a posted expense marks it `void` with the reason and audit trail; a cash
+  expense is refunded into the currently open shift as a positive `deposit` movement
+  (`reference_type='expense_void'`). Voided expenses stay visible under the **Void** /
+  **All statuses** filters but are excluded from Expense Summary and Profit & Loss.
+- The shared **ExpenseDialog** supports create and edit modes and is opened from the
+  Expenses page, the Dashboard **Add Expense** action and the POS rail **Add Expense**
+  action; POS also has an **Expenses** button that opens the module page, and the
+  Dashboard has an **Expenses** quick action. The legacy `PurchaseService` expense
+  methods remain as thin delegates for compatibility.
 
 ### Customers
 - Directory with search, add/edit, activate/deactivate, phone, address and notes;
@@ -407,7 +438,7 @@ an expense. Three chart cards sit above recent sales: **Last 7 Days Sales** (lin
   ledger entries inside their transactions, so balances always reconcile with history.
 
 ### Reports
-All 20 reports accept the filters relevant to them (date range, order type, cashier,
+All 21 reports accept the filters relevant to them (date range, order type, cashier,
 customer, payment method, category, product, supplier, threshold, etc.) and can be
 printed or exported from the screen. Exports are written to `.csv`, `.pdf`
 (formatted A4 landscape with header/footer) or `.xlsx` (styled sheets). Reports with a
@@ -420,9 +451,20 @@ without chartable data.
 | Sales | Daily Sales Summary, Sales by Order Type, Sales by Product, Sales by Category, Sales by Cashier, Payment Method Summary, Discount Report, Voided / Cancelled Sales |
 | Purchases & stock | Purchase Summary, Purchase Detail (Items), Supplier Balances, Stock on Hand, Stock Movements, Low Stock |
 | Udhaar | Customer Outstanding Credit, Customer Ledger, Employee Advances, Employee Advance Ledger |
+| Profit & Loss | Profit & Loss |
 | Expenses & shifts | Expense Summary, Register Shifts & Variance |
 
 Sales by Product estimates cost and margin from the latest purchase unit cost.
+
+The **Profit & Loss** report (date range only) presents a statement:
+- **Revenue**: Gross Sales − Discounts + Delivery Charges = Net Sales (sales tax
+  collected is shown as a memo and excluded from revenue).
+- **Cost of Sales**: Cost of Goods Sold estimated from each product's latest posted
+  purchase unit cost (uncosted sold units are counted in a note) and Gross Profit.
+- **Operating Expenses**: posted expenses from the Expenses module grouped by
+  category, Total Operating Expenses, and **Net Profit / (Loss)**; the summary also
+  shows completed sales, margin percentage and sales tax collected. Voided expenses
+  are excluded.
 
 ### Register shifts
 - At most one open shift; opening records the float.
@@ -460,7 +502,8 @@ One scrolling screen with a single **Save Settings** button:
 - **Backups & Restore** — automatic backups on/off, one or more daily backup times
   (comma-separated `HH:MM`, e.g. `14:00, 22:00`), retention count (1–365), backup
   folder (blank = `%LOCALAPPDATA%\ForgePOS\backups`), **Backup Now**,
-  **Restore Selected**, **Refresh List**, and the backup file list.
+  **Upload Backup & Restore…**, **Restore Selected**, **Refresh List**, and the backup
+  file list.
 - **Reset Software** — erases all data, settings and this PC's activation after a
   pre-reset safety backup; requires the administrator password and typing `RESET`.
 - **Security & Activation** — current computer/install status, owner e-mail, Gmail
@@ -482,6 +525,12 @@ One scrolling screen with a single **Save Settings** button:
 - **Restore** (admin only, from Settings) validates the chosen backup (integrity check +
   ForgePOS tables), writes a `-pre-restore` safety backup, copies the backup over the
   live database, re-applies migrations, and asks you to sign in again.
+- **Upload Backup & Restore…** lets an administrator pick a ForgePOS `.db` backup from
+  anywhere on the PC (for example a USB drive). The file is validated before any change,
+  confirmed, copied through the SQLite backup API into the backup folder as
+  `forgepos-YYYYMMDD-HHMMSS-uploaded.db` (the original file is never modified), added to
+  the backup list, audited as `backup.uploaded`, then restored with a `-pre-restore`
+  safety backup first. Invalid or foreign files are rejected with an inline error.
 - **Software Reset** (admin only) saves a `-pre-reset` safety backup, wipes the database
   and local activation files, creates a fresh database and returns to first-run setup.
 
@@ -521,14 +570,20 @@ One scrolling screen with a single **Save Settings** button:
   order).
 - **Purchases** update stock and supplier payable atomically; voids reverse them and
   are blocked if the stock has already been sold (stock never goes negative).
+- **Expenses** require `purchases.manage`; cash expenses need an open shift, cash edits
+  are locked once that shift closes, changing Bank to Cash needs an open shift, and a
+  cash void refunds into the currently open shift. Voiding requires a reason and never
+  deletes the record; voided expenses are excluded from reports and Profit & Loss.
 - **Udhaar** balances are computed from ledger entries and can only be changed by
   payments, advances, repayments, adjustments (with reason) and sales/reversal events.
 - **Backups** are verified with `PRAGMA integrity_check` before they replace the final
-  file name; restore and reset always write a pre-safety backup first.
+  file name; restore and reset always write a pre-safety backup first. Uploaded backups
+  are validated as ForgePOS databases and copied into the managed backup folder before
+  restore, leaving the chosen source file untouched.
 - **Audit log**: sign-in attempts, account and permission changes, settings changes,
   catalogue/customer edits, register shifts, order/cancel/checkout, sale reopen/void,
-  prints (failures), purchases/expenses, udhaar movements, backups/restore/reset and
-  activation events are recorded.
+  prints (failures), purchases, expense record/edit/void, udhaar movements,
+  backups/upload/restore/reset and activation events are recorded.
 
 ---
 
@@ -549,7 +604,8 @@ ForgePOS/
 │   ├── 001_create_auth_tables.sql       # Users, roles, audit logs
 │   ├── 002_operations.sql               # Settings, catalogue, customers, tables, shifts, orders...
 │   ├── 003_operations_expansion.sql     # Printing, purchases/expenses, udhaar ledgers, backups, activation...
-│   └── 004_made_to_order.sql            # products.made_to_order flag
+│   ├── 004_made_to_order.sql            # products.made_to_order flag
+│   └── 005_expense_lifecycle.sql       # expense status, void and update fields
 ├── docs/
 │   ├── 01_PROJECT_BRIEF.md
 │   ├── 02_PROJECT_MVP.md
@@ -580,10 +636,11 @@ ForgePOS/
 │   │   ├── orders/              # Orders, checkout, payments, reopen/void, sales history
 │   │   ├── users/               # Staff accounts and roles
 │   │   ├── printing/            # ESC/POS formatting, Windows spooler, print job log
-│   │   ├── purchases/           # Suppliers, purchases, voids, stock-in, expenses
+│   │   ├── purchases/           # Suppliers, purchases, voids, stock-in
+│   │   ├── expenses/            # Business expense record/edit/void and reporting link
 │   │   ├── udhaar/              # Customer credit and employee advance ledgers
-│   │   ├── reports/             # 20 reports + CSV/PDF/Excel writers
-│   │   ├── backup/              # Backups, scheduling, retention, restore, reset
+│   │   ├── reports/             # 21 reports (incl. Profit & Loss) + CSV/PDF/Excel writers
+│   │   ├── backup/              # Backups, scheduling, retention, upload/restore, reset
 │   │   └── licensing/           # Install marker, hardware fingerprint, OTP e-mail activation
 │   └── ui/
 │       ├── theme.py             # Palette, fonts, ttk styles
@@ -594,12 +651,13 @@ ForgePOS/
 │       │   ├── dialogs.py       # ModalDialog base, ReasonDialog, money parsers, form helpers
 │       │   ├── receipt_dialog.py# Print choice + slip preview + outcome summary
 │       │   ├── kitchen_slip_dialog.py # Styled kitchen slip preview/print dialog (open orders)
-│       │   ├── expense_dialog.py# Shared quick Add Expense dialog
+│       │   ├── expense_dialog.py# Shared record/edit Expense dialog
 │       │   ├── ledger_dialog.py # Read-only customer / employee ledger dialogs
 │       │   └── charts.py        # Stdlib Tk Canvas charts (bar, line, donut, hbar)
 │       └── pages/               # dashboard, pos, orders, sales, products, purchases,
-│                                # customers, udhaar, reports, register, users, settings
-└── tests/                       # pytest suite (17 files, 301 tests)
+│                                # expenses, customers, udhaar, reports, register, users,
+│                                # settings
+└── tests/                       # pytest suite (18 files, 322 tests)
 ```
 
 ---
@@ -610,15 +668,17 @@ ForgePOS/
 python -m pytest -q
 ```
 
-Currently **301 tests** cover password hashing and policy, database migrations, auth
+Currently **322 tests** cover password hashing and policy, database migrations, auth
 and lockout, role permissions, settings validation, products/categories and stock
 movements (including made-to-order items), customers, register shifts and auto-close,
 order totals, split payments, credit sales and cancellation, printing formats and job
-logging (including kitchen slips for open orders), purchases, purchase voids, expenses,
-udhaar and employee ledgers (including ledger access from customer/user pages),
-dashboard/report chart specs, sales reopen/void, all 20 reports and their CSV/PDF/Excel
-exports, scheduled backups/restore/reset, activation/OTP rules, POS table lookup and
-kitchen-slip status helpers, and the security helpers.
+logging (including kitchen slips for open orders), purchases, purchase voids, the
+expenses module (record, edit, closed-shift protection, void/refund, filters and
+permissions), udhaar and employee ledgers (including ledger access from customer/user
+pages), dashboard/report chart specs, sales reopen/void, all 21 reports (including
+Profit & Loss calculations and void exclusion) and their CSV/PDF/Excel exports,
+scheduled backups/restore/upload restore/reset, activation/OTP rules, POS table lookup
+and kitchen-slip status helpers, and the security helpers.
 
 ---
 
@@ -632,10 +692,10 @@ kitchen-slip status helpers, and the security helpers.
 | 4 | Checkout, payments, thermal printing | **Done** |
 | 5 | Sales history, order recall, reopen/void | **Done** |
 | 6 | Register open/close controls | **Done** |
-| 7 | Purchases, suppliers, stock, expenses | **Done** |
-| 8 | Udhaar, employee advances, expenses | **Done** |
+| 7 | Purchases, suppliers, stock | **Done** |
+| 8 | Udhaar, employee advances, dedicated Expenses module | **Done** |
 | 9 | Reports, backup, activation/licensing | **Done** |
-| 10 | QA, Windows installer, demo/training | **Done** — 301 tests, PyInstaller exe, Inno Setup installer, portable zip, demo video |
+| 10 | QA, Windows installer, demo/training | **Done** — 322 tests, PyInstaller exe, Inno Setup installer, portable zip, demo video |
 
 See [`docs/02_PROJECT_MVP.md`](docs/02_PROJECT_MVP.md) for the original MVP scope and
 [`docs/03_FEATURES_AND_WORKING_MODULES.md`](docs/03_FEATURES_AND_WORKING_MODULES.md) for

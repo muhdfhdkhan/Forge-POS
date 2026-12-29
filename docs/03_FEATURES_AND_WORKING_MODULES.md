@@ -3,16 +3,17 @@ This document describes what each module does, how a user operates it, its busin
 
 > **Status — v1.0.0:** This is the module design reference; the shipped release implements
 > it with a few as-built differences: navigation is a top horizontal bar (Dashboard, POS,
-> Orders, Sales, Products, Purchases, Customers, Udhaar, Reports, Register, Users & Roles,
-> Settings), the restaurant logo is validated and copied into the ForgePOS data folder
-> (shown in the header, the receipt preview and printed on customer receipts), and
-> printing sends raw ESC/POS to the configured Windows printer with preview mode when no
-> printer is set. POS opens full screen; a **Dine-in Orders** rail button opens a popup
+> Orders, Sales, Products, Purchases, Expenses, Customers, Udhaar, Reports, Register,
+> Users & Roles, Settings), the restaurant logo is validated and copied into the ForgePOS
+> data folder (shown in the header, the receipt preview and printed on customer receipts),
+> and printing sends raw ESC/POS to the configured Windows printer with preview mode when
+> no printer is set. POS opens full screen; a **Dine-in Orders** rail button opens a popup
 > listing only open dine-in orders; the dine-in flow saves first (with a larger blue
 > **Save Order** button) and then offers a kitchen slip or new order; the
 > checkout popup is a simple Cash / Online / Udhaar chooser; Dashboard and Reports include
 > charts; customers and employees each have a ledger view; products can be flagged
-> made-to-order; quick Add Expense is available from Dashboard, POS and Purchases. See the
+> made-to-order; business expenses have a dedicated Expenses module linked from Dashboard
+> and POS (quick **Add Expense**), and Profit & Loss is included in Reports. See the
 > [README](../README.md) for the as-built feature list, demo video, build and installer
 > instructions.
 
@@ -21,7 +22,7 @@ This document describes what each module does, how a user operates it, its busin
 ### Layout
 - Traditional Windows desktop layout.
 - Top title bar: restaurant name, current user, register status, date/time.
-- Top horizontal navigation (as built): Dashboard, POS, Orders, Sales, Products, Purchases, Customers, Udhaar, Reports, Register, Users & Roles, Settings.
+- Top horizontal navigation (as built): Dashboard, POS, Orders, Sales, Products, Purchases, Expenses, Customers, Udhaar, Reports, Register, Users & Roles, Settings.
 - Main workspace: one module at a time. POS hides the header and navigation to use the
   whole window; an **Exit Full Screen** / **Full Screen** button on the POS rail toggles
   them back, and opening any other page restores them.
@@ -72,7 +73,9 @@ Show only useful operational information:
 Dashboard figures are read-only summaries and must come from recorded transactions.
 As built, the Dashboard also draws three charts above recent sales — **Last 7 Days
 Sales** (line), **Today's Payment Mix** (donut) and **Top Products Today** (horizontal
-bar) — and offers quick **Add Expense** alongside open-register / new-order actions.
+bar) — and offers quick **Add Expense** and **Expenses** actions alongside
+open-register / new-order actions. **Add Expense** opens the shared expense dialog and
+records into the Expenses module; **Expenses** opens the Expenses page.
 
 ## 4. POS module
 
@@ -80,8 +83,10 @@ bar) — and offers quick **Add Expense** alongside open-register / new-order ac
 Three persistent regions in a full-screen workspace (shell header/nav hidden):
 - Left rail: order type buttons — Takeaway, Delivery, Dine-in; selected dine-in table
   with **Change Table**; quick actions (Dine-in Orders, Open Orders, Sales Records,
-  Add Expense, **Exit Full Screen**). **Dine-in Orders** opens a popup listing only open
-  dine-in orders; choose one to load it into the POS cart.
+  Add Expense, Expenses, **Exit Full Screen**). **Dine-in Orders** opens a popup listing
+  only open dine-in orders; choose one to load it into the POS cart. **Add Expense** uses
+  the shared dialog and writes into the Expenses module; **Expenses** opens the Expenses
+  page.
 - Center: category filter, product search and large 3-column product tiles.
 - Right: cart, discount, charges, totals and checkout.
 
@@ -417,9 +422,32 @@ Separate non-stock business expenses:
 
 Fields: category, date, amount, paid-from account/register, payee, notes, attachment reference (optional). Cash expenses require open register and create cash movement. Non-cash expenses require method/reference.
 
-As built, a quick **Add Expense** action (shared `ExpenseDialog`) is available on the
-Dashboard, the POS rail and the Purchases page so everyday shop expenses can be
-recorded without navigating to the Expenses tab.
+As built, expenses live in a dedicated module (`forgepos.modules.expenses.ExpenseService`)
+with its own **Expenses** navigation page (permission `purchases.manage`); the Purchases
+page keeps only the Purchases and Suppliers tabs. The Expense page filters by date range,
+category, paid-from (Cash/Bank), status (Posted/Void/All statuses) and search text, and
+lists posted total and void count. **Record Expense** and **Edit Selected** open the
+shared `ExpenseDialog` in create/edit mode; **Void Selected** asks for a mandatory
+reason. Double-clicking a posted row opens it for editing.
+
+Lifecycle rules:
+- Expenses are never deleted. Posted expenses can be edited, and can be voided with a
+  required reason; voiding sets status `void`, stores `void_reason`, `voided_at` and
+  `voided_by`, and writes an audit entry (`expense.updated` / `expense.voided`).
+- A **Cash** expense requires an open register shift and writes a negative `expense`
+  cash movement. Editing a cash expense updates that movement; changing Cash to Bank
+  deletes the drawer movement; changing Bank to Cash requires an open shift and writes a
+  new negative movement. Cash amount/method edits are blocked once the original shift is
+  closed, while description/category/payee/notes remain editable.
+- Voiding a cash expense refunds it into the currently open shift as a positive `deposit`
+  movement with `reference_type='expense_void'` (an open shift is required if the original
+  cash expense affected the drawer).
+- Voided expenses remain visible under the Void / All statuses filters and are excluded
+  from the Expense Summary report and Profit & Loss.
+- The shared **ExpenseDialog** is opened from the Expenses page, the Dashboard
+  **Add Expense** action and the POS rail **Add Expense** action; both Dashboard and POS
+  also provide an **Expenses** shortcut that opens the module page. The legacy
+  `PurchaseService` expense methods remain as thin delegates for compatibility.
 
 ## 14. Cash register
 
@@ -473,7 +501,8 @@ Scheduled closing time:
 - Low stock
 - Customer ledger and outstanding credit
 - Employee advance ledger
-- Expense summary
+- Expense summary (posted expenses only; voided expenses are excluded and noted)
+- Profit & Loss statement
 - Register opening/closing and variance
 - Gross margin estimate when item costs/recipes are configured
 
@@ -490,6 +519,18 @@ Outputs: on-screen preview, print, PDF and Excel. Historical reports can be view
 As built, reports with a chartable series also show a chart panel above the preview
 (bar, line, horizontal bar or donut, drawn with the stdlib Tk `ChartCanvas`); the panel
 is hidden for reports without chartable data.
+
+As built there are 21 report definitions, including **Profit & Loss** (date range only).
+The P&L statement uses rows Section / Line Item / Amount:
+- **Revenue**: Gross Sales − Discounts + Delivery Charges = Net Sales; sales tax collected
+  is shown as a memo in the summary and excluded from revenue.
+- **Cost of Sales**: Cost of Goods Sold estimated from each product's latest posted
+  purchase unit cost (sold units without a purchase cost are noted), then Gross Profit.
+- **Operating Expenses**: posted expenses from the Expenses module grouped by category,
+  Total Operating Expenses, and **Net Profit / (Loss)**.
+- The summary also reports completed sales count, sales tax collected and net profit
+  margin (`-` when net sales is zero). Voided expenses are excluded from Profit & Loss,
+  and notes explain tax exclusion, estimated COGS and expense void exclusion.
 
 ## 16. Users, roles and permissions
 
@@ -536,7 +577,8 @@ Register:
 - Closing time, reminder, grace period, variance approval, reopen permission.
 
 Backup:
-- Destination folder, schedule, retention, last backup, backup now, restore.
+- Destination folder, schedule, retention, last backup, backup now, restore, and
+  **Upload Backup & Restore…** to restore from a backup file anywhere on the PC.
 
 Security:
 - Password policy, inactivity timeout, activation status.
@@ -550,6 +592,16 @@ Security:
 - Retain configurable number of backups.
 - Validate with SQLite integrity check.
 - Restore only as admin; close active DB connections, create pre-restore backup, restore, validate and reopen.
+- Upload backup and restore (Settings > Backups & Restore > **Upload Backup & Restore…**):
+  an administrator chooses a ForgePOS `.db` file from anywhere on the PC. The file is
+  validated first (permission, SQLite integrity check, presence of ForgePOS tables) with
+  inline errors for invalid/foreign files, confirmed by the user, then copied through the
+  SQLite backup API into the managed backup folder as
+  `forgepos-YYYYMMDD-HHMMSS-uploaded.db` (collision suffix `-2`, etc.; the original file
+  is never modified). The upload is audited as `backup.uploaded`; restore then creates a
+  `-pre-restore` safety backup of the live database and restores the uploaded copy
+  (audited as `backup.restored`), re-applies migrations and asks the user to sign in
+  again. A file already managed in the backup folder is not duplicated.
 - Optional external drive/cloud folder can be selected by owner, but cloud synchronization is not included in local-only MVP.
 
 ## 19. Activation and ownership
@@ -573,12 +625,13 @@ Audit events include:
 - Order cancellation
 - Sale void/reversal
 - Purchase void
+- Expense record, update and void
 - Stock adjustment
 - Udhaar adjustment
 - Register close/reopen
 - User/permission changes
 - Settings changes
-- Backup/restore
+- Backup/restore (including backup upload)
 - Activation change
 
 Each record: user, action, entity type/id, timestamp, reason, and safe before/after summary. Never log passwords or license private keys.
