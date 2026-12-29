@@ -13,6 +13,7 @@ from forgepos.core.database import Database
 from forgepos.modules.auth import AuthService, User
 from forgepos.modules.backup import BackupService
 from forgepos.modules.customers import CustomerService
+from forgepos.modules.expenses import ExpenseService
 from forgepos.modules.licensing import LicenseService
 from forgepos.modules.orders import OrderService
 from forgepos.modules.printing import PrintService
@@ -50,6 +51,7 @@ class AppServices:
     users: UserService
     printing: PrintService
     purchases: PurchaseService
+    expenses: ExpenseService
     udhaar: UdhaarService
     reports: ReportService
     backup: BackupService
@@ -103,6 +105,7 @@ class ForgePOSApp:
         settings = SettingsService(db, audit)
         printing = PrintService(db, audit, settings)
         purchases = PurchaseService(db, audit)
+        expenses = ExpenseService(db, audit)
         udhaar = UdhaarService(db, audit)
         register = RegisterService(db, audit, settings)
         orders = OrderService(db, audit, settings)
@@ -124,6 +127,7 @@ class ForgePOSApp:
             users=UserService(db, auth, audit),
             printing=printing,
             purchases=purchases,
+            expenses=expenses,
             udhaar=udhaar,
             reports=reports,
             backup=backup,

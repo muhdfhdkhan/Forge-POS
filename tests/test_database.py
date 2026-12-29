@@ -55,6 +55,7 @@ def test_initialize_creates_expected_schema_and_is_idempotent(tmp_path: Path) ->
             "002_operations.sql",
             "003_operations_expansion.sql",
             "004_made_to_order.sql",
+            "005_expense_lifecycle.sql",
         ]
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(purchases)")}
         assert {"supplier_id", "paid_from", "posted_at", "void_reason"} <= columns
@@ -62,6 +63,8 @@ def test_initialize_creates_expected_schema_and_is_idempotent(tmp_path: Path) ->
         assert "advance_balance_paisa" in columns
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(products)")}
         assert "made_to_order" in columns
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(expenses)")}
+        assert {"status", "void_reason", "voided_at", "voided_by", "updated_at"} <= columns
 
 
 def test_operations_migration_seeds_roles_settings_customers_and_tables(db: Database) -> None:

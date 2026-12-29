@@ -912,6 +912,7 @@ class POSPage(BasePage):
             quick.append(("Sales Records", "sales", "sales.view"))
         if self.user.has("purchases.manage"):
             quick.append(("Add Expense", "expense", "purchases.manage"))
+            quick.append(("Expenses", "expenses", "purchases.manage"))
         for label, key, _permission in quick:
             if key == "expense":
                 command = self._add_expense
@@ -1142,8 +1143,9 @@ class POSPage(BasePage):
     def _add_expense(self) -> None:
         created = ExpenseDialog.show(self, services=self.services, user=self.user)
         if created is not None:
+            # Recorded through the dedicated expenses module; shown in Expenses.
             self._set_cart_status(
-                f"Expense recorded — {self.money(created.amount_paisa)} ({created.category}).",
+                f"Expense recorded in Expenses — {self.money(created.amount_paisa)} ({created.category}).",
                 ok=True,
             )
 

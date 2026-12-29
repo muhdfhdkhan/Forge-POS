@@ -178,6 +178,7 @@ class DashboardPage(BasePage):
             actions.append(("Sales Records", "sales", "SmallGhost.TButton"))
         if self.user.has("purchases.manage"):
             actions.append(("Add Expense", "expense", "SmallGhost.TButton"))
+            actions.append(("Expenses", "expenses", "SmallGhost.TButton"))
         action_row = ttk.Frame(quick_card, style="Card.TFrame")
         action_row.pack(fill="x", pady=(8, 0))
         if actions:

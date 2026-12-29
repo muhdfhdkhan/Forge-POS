@@ -3,6 +3,7 @@
 from forgepos.ui.pages.base import BasePage
 from forgepos.ui.pages.customers_page import CustomersPage
 from forgepos.ui.pages.dashboard_page import DashboardPage
+from forgepos.ui.pages.expenses_page import ExpensesPage
 from forgepos.ui.pages.orders_page import OrdersPage
 from forgepos.ui.pages.pos_page import POSPage
 from forgepos.ui.pages.products_page import ProductsPage
@@ -21,6 +22,7 @@ PAGE_CLASSES: dict[str, type[BasePage]] = {
     "sales": SalesPage,
     "products": ProductsPage,
     "purchases": PurchasesPage,
+    "expenses": ExpensesPage,
     "customers": CustomersPage,
     "udhaar": UdhaarPage,
     "reports": ReportsPage,
@@ -33,6 +35,7 @@ __all__ = [
     "BasePage",
     "CustomersPage",
     "DashboardPage",
+    "ExpensesPage",
     "OrdersPage",
     "PAGE_CLASSES",
     "POSPage",

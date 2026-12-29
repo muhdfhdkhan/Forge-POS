@@ -1,32 +1,55 @@
-"""Quick expense entry dialog shared by Purchases, Dashboard and POS."""
+"""Expense entry dialog shared by Expenses, Purchases, Dashboard and POS.
+
+Every entry point records or edits through ``services.expenses`` so POS and
+other screens write into the dedicated expenses module.
+"""
 
 from __future__ import annotations
 
 import tkinter as tk
 from tkinter import ttk
 
-from forgepos.modules.purchases import EXPENSE_CATEGORIES, EXPENSE_PAID_FROM_LABELS
+from forgepos.core.money import format_amount
+from forgepos.modules.expenses import EXPENSE_CATEGORIES, EXPENSE_PAID_FROM_LABELS, Expense
 from forgepos.ui.widgets.dialogs import ModalDialog, parse_money
 
 
 class ExpenseDialog(ModalDialog):
-    """Record a business expense (cash from the open drawer or bank)."""
+    """Record a new business expense or edit a posted one."""
 
-    def __init__(self, parent: tk.Misc, *, services, user) -> None:
+    def __init__(
+        self,
+        parent: tk.Misc,
+        *,
+        services,
+        user,
+        expense: Expense | None = None,
+    ) -> None:
         self._services = services
         self._user = user
-        self.category_var = tk.StringVar(value=EXPENSE_CATEGORIES[0])
-        self.amount_var = tk.StringVar()
-        self.description_var = tk.StringVar()
-        self.paid_from_var = tk.StringVar(value="Cash")
-        self.payee_var = tk.StringVar()
-        self.notes_var = tk.StringVar()
+        self._expense = expense
+        self.category_var = tk.StringVar(
+            value=expense.category if expense else EXPENSE_CATEGORIES[0]
+        )
+        self.amount_var = tk.StringVar(
+            value=format_amount(expense.amount_paisa) if expense else ""
+        )
+        self.description_var = tk.StringVar(value=expense.description if expense else "")
+        self.paid_from_var = tk.StringVar(
+            value=expense.paid_from_label if expense else EXPENSE_PAID_FROM_LABELS["cash"]
+        )
+        self.payee_var = tk.StringVar(value=expense.payee if expense else "")
+        self.notes_var = tk.StringVar(value=expense.notes if expense else "")
         super().__init__(
             parent,
-            "Record Expense",
+            "Edit Expense" if expense else "Record Expense",
             width=520,
-            save_text="Record Expense",
-            subtitle="Cash expenses are paid from the open register shift and reduce expected drawer cash.",
+            save_text="Save Changes" if expense else "Record Expense",
+            subtitle=(
+                "Changes to a cash expense are only allowed while its register shift is open."
+                if expense
+                else "Cash expenses are paid from the open register shift and reduce expected drawer cash."
+            ),
         )
 
     def build(self, body: ttk.Frame) -> None:
@@ -84,12 +107,16 @@ class ExpenseDialog(ModalDialog):
     def on_save(self) -> object:
         amount = parse_money(self.amount_var.get(), "the expense amount")
         label_to_code = {label: code for code, label in EXPENSE_PAID_FROM_LABELS.items()}
-        return self._services.purchases.record_expense(
-            self._user,
-            category=self.category_var.get(),
-            description=self.description_var.get(),
-            amount_paisa=amount,
-            paid_from=label_to_code.get(self.paid_from_var.get(), "cash"),
-            payee=self.payee_var.get(),
-            notes=self.notes_var.get(),
-        )
+        fields = {
+            "category": self.category_var.get(),
+            "description": self.description_var.get(),
+            "amount_paisa": amount,
+            "paid_from": label_to_code.get(self.paid_from_var.get(), "cash"),
+            "payee": self.payee_var.get(),
+            "notes": self.notes_var.get(),
+        }
+        if self._expense is not None:
+            return self._services.expenses.update_expense(
+                self._user, self._expense.id, **fields
+            )
+        return self._services.expenses.record_expense(self._user, **fields)

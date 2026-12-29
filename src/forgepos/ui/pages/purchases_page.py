@@ -1,4 +1,4 @@
-"""Purchases page: suppliers, stock purchases, purchase vouchers and expenses."""
+"""Purchases page: suppliers, stock purchases and purchase vouchers."""
 
 from __future__ import annotations
 
@@ -7,10 +7,7 @@ from tkinter import ttk
 
 from forgepos.core.errors import ForgeError
 from forgepos.modules.purchases import (
-    EXPENSE_CATEGORIES,
-    EXPENSE_PAID_FROM_LABELS,
     PAID_FROM_LABELS,
-    Expense,
     Purchase,
     PurchaseItemInput,
     Supplier,
@@ -18,7 +15,7 @@ from forgepos.modules.purchases import (
 from forgepos.ui.pages.base import BasePage
 from forgepos.ui.pages.common import parse_money, short_datetime
 from forgepos.ui.theme import COLORS, ui_font
-from forgepos.ui.widgets import ExpenseDialog, ModalDialog, ReasonDialog
+from forgepos.ui.widgets import ModalDialog, ReasonDialog
 
 STATUS_FILTERS: dict[str, str | None] = {
     "All statuses": None,
@@ -597,7 +594,6 @@ class PurchasesPage(BasePage):
         self._section = "purchases"
         self._purchases: dict[int, Purchase] = {}
         self._suppliers: dict[int, Supplier] = {}
-        self._expenses: dict[int, Expense] = {}
 
         head = ttk.Frame(self, style="App.TFrame")
         head.pack(fill="x", padx=16, pady=(12, 8))
@@ -606,7 +602,7 @@ class PurchasesPage(BasePage):
         ttk.Label(titles, text="Purchases", style="PageTitle.TLabel").pack(anchor="w")
         ttk.Label(
             titles,
-            text="Suppliers, stock purchases, purchase vouchers and business expenses.",
+            text="Suppliers, stock purchases and purchase vouchers. Business expenses are in the Expenses module.",
             style="PageSub.TLabel",
         ).pack(anchor="w", pady=(1, 0))
 
@@ -615,7 +611,6 @@ class PurchasesPage(BasePage):
         for key, label in (
             ("purchases", "Purchases"),
             ("suppliers", "Suppliers"),
-            ("expenses", "Expenses"),
         ):
             button = ttk.Button(
                 tabs,
@@ -642,10 +637,8 @@ class PurchasesPage(BasePage):
         frame.pack(fill="both", expand=True)
         if name == "purchases":
             self._build_purchases(frame)
-        elif name == "suppliers":
-            self._build_suppliers(frame)
         else:
-            self._build_expenses(frame)
+            self._build_suppliers(frame)
 
     # --------------------------------------------------------------- purchases
     def _build_purchases(self, parent: ttk.Frame) -> None:
@@ -1008,166 +1001,3 @@ class PurchasesPage(BasePage):
         )
         if updated is not None:
             self._load_suppliers()
-
-    # ---------------------------------------------------------------- expenses
-    def _build_expenses(self, parent: ttk.Frame) -> None:
-        self._e_from_var = tk.StringVar()
-        self._e_to_var = tk.StringVar()
-        self._e_category_var = tk.StringVar(value="All categories")
-        self._e_paid_var = tk.StringVar(value="All methods")
-        self._e_search_var = tk.StringVar()
-        self._e_summary_var = tk.StringVar(value="")
-
-        filter_card = self.card(parent, padding=(12, 9))
-        filter_card.pack(fill="x")
-        bar = ttk.Frame(filter_card, style="Card.TFrame")
-        bar.pack(fill="x")
-        bar.columnconfigure(9, weight=1)
-        ttk.Label(bar, text="From", style="CardText.TLabel").grid(row=0, column=0, padx=(0, 5), sticky="w")
-        from_entry = ttk.Entry(bar, textvariable=self._e_from_var, style="Form.TEntry", width=11)
-        from_entry.grid(row=0, column=1, padx=(0, 10), sticky="w")
-        ttk.Label(bar, text="To", style="CardText.TLabel").grid(row=0, column=2, padx=(0, 5), sticky="w")
-        to_entry = ttk.Entry(bar, textvariable=self._e_to_var, style="Form.TEntry", width=11)
-        to_entry.grid(row=0, column=3, padx=(0, 10), sticky="w")
-        ttk.Label(bar, text="Category", style="CardText.TLabel").grid(row=0, column=4, padx=(0, 5), sticky="w")
-        ttk.Combobox(
-            bar,
-            textvariable=self._e_category_var,
-            values=("All categories",) + EXPENSE_CATEGORIES,
-            state="readonly",
-            style="Form.TCombobox",
-            width=13,
-        ).grid(row=0, column=5, padx=(0, 10), sticky="w")
-        ttk.Label(bar, text="Paid from", style="CardText.TLabel").grid(row=0, column=6, padx=(0, 5), sticky="w")
-        ttk.Combobox(
-            bar,
-            textvariable=self._e_paid_var,
-            values=("All methods", "Cash", "Bank"),
-            state="readonly",
-            style="Form.TCombobox",
-            width=11,
-        ).grid(row=0, column=7, padx=(0, 10), sticky="w")
-        ttk.Label(bar, text="Search", style="CardText.TLabel").grid(row=0, column=8, padx=(0, 5), sticky="w")
-        search_entry = ttk.Entry(bar, textvariable=self._e_search_var, style="Form.TEntry")
-        search_entry.grid(row=0, column=9, padx=(0, 10), sticky="ew")
-        buttons = ttk.Frame(bar, style="Card.TFrame")
-        buttons.grid(row=0, column=10, sticky="e")
-        ttk.Button(
-            buttons, text="Search", style="SmallPrimary.TButton", command=self._load_expenses, cursor="hand2"
-        ).pack(side="left")
-        ttk.Button(
-            buttons, text="Reset", style="SmallGhost.TButton", command=self._reset_expenses, cursor="hand2"
-        ).pack(side="left", padx=(6, 0))
-        for widget in (from_entry, to_entry, search_entry):
-            widget.bind("<Return>", lambda _event: self._load_expenses())
-        tk.Label(
-            filter_card,
-            textvariable=self._e_summary_var,
-            bg=COLORS["workspace"],
-            fg=COLORS["text"],
-            font=ui_font(9),
-            anchor="w",
-        ).pack(fill="x", pady=(7, 0))
-        ttk.Label(
-            filter_card,
-            text="Cash expenses are deducted from the open register shift. Dates use YYYY-MM-DD; leave blank to ignore.",
-            style="CardText.TLabel",
-        ).pack(anchor="w", pady=(2, 0))
-
-        table_card = self.card(parent, padding=(12, 9))
-        table_card.pack(fill="both", expand=True, pady=(10, 0))
-        wrap, self._e_tree = self.make_tree(
-            table_card,
-            ("date", "category", "description", "payee", "paid_from", "amount", "notes", "by"),
-            {
-                "date": "Date",
-                "category": "Category",
-                "description": "Description",
-                "payee": "Paid To",
-                "paid_from": "Paid From",
-                "amount": "Amount",
-                "notes": "Notes",
-                "by": "Recorded By",
-            },
-            {
-                "date": 130,
-                "category": 100,
-                "description": 260,
-                "payee": 140,
-                "paid_from": 80,
-                "amount": 105,
-                "notes": 200,
-                "by": 110,
-            },
-            anchors={"amount": "e"},
-            stretch={"description": True, "notes": True},
-            height=12,
-        )
-        wrap.pack(fill="both", expand=True, pady=(0, 6))
-
-        footer = ttk.Frame(table_card, style="Card.TFrame")
-        footer.pack(fill="x")
-        ttk.Label(
-            footer,
-            text="Expenses are only recorded here — they cannot be edited or deleted; record adjustments separately.",
-            style="CardText.TLabel",
-        ).pack(side="left")
-        ttk.Button(
-            footer, text="Record Expense", style="SmallPrimary.TButton", command=self._record_expense, cursor="hand2"
-        ).pack(side="right")
-
-        self._load_expenses()
-
-    def _reset_expenses(self) -> None:
-        self._e_from_var.set("")
-        self._e_to_var.set("")
-        self._e_category_var.set("All categories")
-        self._e_paid_var.set("All methods")
-        self._e_search_var.set("")
-        self._load_expenses()
-
-    def _load_expenses(self) -> None:
-        category = self._e_category_var.get()
-        paid = self._e_paid_var.get()
-        try:
-            expenses = self.services.purchases.list_expenses(
-                self.user,
-                date_from=self._e_from_var.get().strip() or None,
-                date_to=self._e_to_var.get().strip() or None,
-                paid_from=None if paid == "All methods" else paid.lower(),
-                category=None if category == "All categories" else category,
-                search=self._e_search_var.get().strip() or None,
-                limit=500,
-            )
-        except (ForgeError, ValueError) as exc:
-            self._e_summary_var.set(str(exc))
-            return
-        self._expenses = {expense.id: expense for expense in expenses}
-        self._e_tree.delete(*self._e_tree.get_children())
-        for index, expense in enumerate(expenses):
-            tags: tuple[str, ...] = ("odd",) if index % 2 else ()
-            self._e_tree.insert(
-                "",
-                "end",
-                iid=str(expense.id),
-                values=(
-                    short_datetime(expense.created_at),
-                    expense.category,
-                    expense.description,
-                    expense.payee or "—",
-                    expense.paid_from_label,
-                    self.money(expense.amount_paisa),
-                    expense.notes or "—",
-                    expense.created_by_name or "—",
-                ),
-                tags=tags,
-            )
-        total = sum(expense.amount_paisa for expense in expenses)
-        self._e_summary_var.set(
-            f"{len(expenses)} expense(s)  ·  Total {self.money(total)}"
-        )
-
-    def _record_expense(self) -> None:
-        created = ExpenseDialog.show(self, services=self.services, user=self.user)
-        if created is not None:
-            self._load_expenses()

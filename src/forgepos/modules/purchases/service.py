@@ -11,8 +11,9 @@ Business rules:
 - Voiding a purchase reverses the stock it added (never below zero), refunds
   cash into the currently open shift when it was paid in cash, keeps the
   original paid amount for history and writes an audit entry.
-- Expenses paid in cash require an open shift and write a negative cash
-  movement; bank expenses do not touch the drawer.
+- Expense records are handled by the dedicated expenses module
+  (:class:`forgepos.modules.expenses.ExpenseService`). The methods below are
+  kept as thin delegates for older callers.
 """
 
 from __future__ import annotations
@@ -28,6 +29,12 @@ from forgepos.core.database import Database
 from forgepos.core.errors import ForgeError
 from forgepos.core.money import format_amount
 from forgepos.modules.auth.permissions import require_permission
+from forgepos.modules.expenses import (
+    EXPENSE_CATEGORIES,
+    EXPENSE_PAID_FROM_LABELS,
+    Expense,
+    ExpenseService,
+)
 
 PAID_FROM_LABELS: dict[str, str] = {
     "cash": "Cash",
@@ -35,16 +42,6 @@ PAID_FROM_LABELS: dict[str, str] = {
     "credit": "Supplier Credit (Payable)",
 }
 PURCHASE_STATUS_LABELS: dict[str, str] = {"posted": "Posted", "void": "Void"}
-EXPENSE_CATEGORIES: tuple[str, ...] = (
-    "Rent",
-    "Electricity",
-    "Gas",
-    "Internet",
-    "Repairs",
-    "Transport",
-    "Other",
-)
-EXPENSE_PAID_FROM_LABELS: dict[str, str] = {"cash": "Cash", "bank": "Bank"}
 
 
 def _actor_fields(actor: object) -> tuple[int | None, str | None]:
@@ -187,35 +184,10 @@ class Purchase:
         return self.status == "void"
 
 
-@dataclass(frozen=True)
-class Expense:
-    id: int
-    category: str
-    description: str
-    amount_paisa: int
-    paid_from: str
-    shift_id: int | None
-    payee: str
-    notes: str
-    created_by: int | None
-    created_by_name: str
-    created_at: str
-
-    @property
-    def paid_from_label(self) -> str:
-        return EXPENSE_PAID_FROM_LABELS.get(self.paid_from, self.paid_from.title())
-
-
 _PURCHASE_SELECT = """
     SELECT p.*, COALESCE(u.username, '') AS created_by_name
     FROM purchases p
     LEFT JOIN users u ON u.id = p.created_by
-"""
-
-_EXPENSE_SELECT = """
-    SELECT e.*, COALESCE(u.username, '') AS created_by_name
-    FROM expenses e
-    LEFT JOIN users u ON u.id = e.created_by
 """
 
 
@@ -223,6 +195,7 @@ class PurchaseService:
     def __init__(self, db: Database, audit: AuditRepository | None = None) -> None:
         self._db = db
         self._audit = audit or AuditRepository(db)
+        self._expenses = ExpenseService(db, self._audit)
 
     # -------------------------------------------------------------- suppliers
     def list_suppliers(self, *, include_inactive: bool = False) -> list[Supplier]:
@@ -790,168 +763,18 @@ class PurchaseService:
             return [self._hydrate(conn, row) for row in conn.execute(sql, params)]
 
     # --------------------------------------------------------------- expenses
-    def record_expense(
-        self,
-        actor: object,
-        *,
-        category: str,
-        description: str,
-        amount_paisa: object,
-        paid_from: str = "cash",
-        payee: str = "",
-        notes: str = "",
-    ) -> Expense:
-        require_permission(actor, "purchases.manage")
-        actor_id, actor_name = _actor_fields(actor)
-        if actor_id is None:
-            raise ForgeError("Sign in before recording an expense.")
-        category = _text(category)
-        if category not in EXPENSE_CATEGORIES:
-            raise ForgeError(
-                "Select a valid expense category: " + ", ".join(EXPENSE_CATEGORIES) + "."
-            )
-        description = _text(description)
-        if not description:
-            raise ForgeError("Enter an expense description.")
-        amount = _whole(amount_paisa, "Expense amount must be greater than zero.", minimum=1)
-        method = _text(paid_from).lower() or "cash"
-        if method not in EXPENSE_PAID_FROM_LABELS:
-            raise ForgeError("Paid from must be cash or bank.")
-        payee = _text(payee)
-        notes = _text(notes)
-
-        with closing(self._db.connect()) as conn:
-            with conn:
-                conn.execute("BEGIN IMMEDIATE")
-                shift_id: int | None = None
-                if method == "cash":
-                    shift = conn.execute(
-                        "SELECT id FROM shifts WHERE status = 'open' LIMIT 1"
-                    ).fetchone()
-                    if shift is None:
-                        raise ForgeError(
-                            "Open a register shift before recording a cash expense."
-                        )
-                    shift_id = int(shift["id"])
-                cursor = conn.execute(
-                    """
-                    INSERT INTO expenses
-                        (category, description, amount_paisa, paid_from, shift_id,
-                         payee, notes, created_by)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        category,
-                        description,
-                        amount,
-                        method,
-                        shift_id,
-                        payee,
-                        notes,
-                        actor_id,
-                    ),
-                )
-                expense_id = int(cursor.lastrowid)
-                if method == "cash" and shift_id is not None:
-                    conn.execute(
-                        """
-                        INSERT INTO cash_movements
-                            (shift_id, movement_type, amount_paisa, reference_type,
-                             reference_id, note, created_by)
-                        VALUES (?, 'expense', ?, 'expense', ?, ?, ?)
-                        """,
-                        (
-                            shift_id,
-                            -amount,
-                            expense_id,
-                            f"Expense: {category} - {description}",
-                            actor_id,
-                        ),
-                    )
-                self._audit.log(
-                    "expense.recorded",
-                    user_id=actor_id,
-                    username=actor_name,
-                    entity_type="expense",
-                    entity_id=expense_id,
-                    detail=(
-                        f"category={category}, amount={format_amount(amount)}, "
-                        f"paid_from={method}, description={description}"
-                    ),
-                    conn=conn,
-                )
-        return self.get_expense(expense_id)
+    # Delegates kept for compatibility; new callers use `services.expenses`.
+    def record_expense(self, actor: object, **kwargs: object) -> Expense:
+        return self._expenses.record_expense(actor, **kwargs)  # type: ignore[arg-type]
 
     def get_expense(self, expense_id: int) -> Expense:
-        with closing(self._db.connect()) as conn:
-            row = conn.execute(
-                _EXPENSE_SELECT + " WHERE e.id = ?", (expense_id,)
-            ).fetchone()
-        if row is None:
-            raise ForgeError("Expense not found.")
-        return self._expense_from_row(row)
+        return self._expenses.get_expense(expense_id)
 
-    @staticmethod
-    def _expense_from_row(row: Row) -> Expense:
-        return Expense(
-            id=int(row["id"]),
-            category=str(row["category"]),
-            description=str(row["description"]),
-            amount_paisa=int(row["amount_paisa"]),
-            paid_from=str(row["paid_from"]),
-            shift_id=int(row["shift_id"]) if row["shift_id"] is not None else None,
-            payee=str(row["payee"]),
-            notes=str(row["notes"]),
-            created_by=int(row["created_by"]) if row["created_by"] is not None else None,
-            created_by_name=str(row["created_by_name"] or ""),
-            created_at=str(row["created_at"]),
-        )
+    def list_expenses(self, actor: object, **kwargs: object) -> list[Expense]:
+        return self._expenses.list_expenses(actor, **kwargs)  # type: ignore[arg-type]
 
-    def list_expenses(
-        self,
-        actor: object,
-        *,
-        date_from: str | None = None,
-        date_to: str | None = None,
-        paid_from: str | None = None,
-        category: str | None = None,
-        search: str | None = None,
-        limit: int = 200,
-    ) -> list[Expense]:
-        require_permission(actor, "purchases.manage")
-        start = _date(date_from, "From date")
-        end = _date(date_to, "To date")
-        if start and end and start > end:
-            raise ForgeError("From date cannot be after To date.")
-        limit = max(1, min(int(limit), 1000))
+    def update_expense(self, actor: object, expense_id: int, **kwargs: object) -> Expense:
+        return self._expenses.update_expense(actor, expense_id, **kwargs)  # type: ignore[arg-type]
 
-        sql = _EXPENSE_SELECT + " WHERE 1 = 1"
-        params: list[object] = []
-        if start:
-            sql += " AND date(e.created_at) >= ?"
-            params.append(start)
-        if end:
-            sql += " AND date(e.created_at) <= ?"
-            params.append(end)
-        method = _text(paid_from).lower()
-        if method:
-            if method not in EXPENSE_PAID_FROM_LABELS:
-                raise ForgeError("Paid from must be cash or bank.")
-            sql += " AND e.paid_from = ?"
-            params.append(method)
-        category_clean = _text(category)
-        if category_clean:
-            sql += " AND e.category = ?"
-            params.append(category_clean)
-        needle = _text(search)
-        if needle:
-            sql += (
-                " AND (e.description LIKE ? OR e.category LIKE ? OR e.payee LIKE ? "
-                "OR e.notes LIKE ?)"
-            )
-            pattern = f"%{needle}%"
-            params.extend([pattern, pattern, pattern, pattern])
-        sql += " ORDER BY e.created_at DESC, e.id DESC LIMIT ?"
-        params.append(limit)
-        with closing(self._db.connect()) as conn:
-            return [self._expense_from_row(row) for row in conn.execute(sql, params)]
+    def void_expense(self, actor: object, expense_id: int, reason: str) -> Expense:
+        return self._expenses.void_expense(actor, expense_id, reason)

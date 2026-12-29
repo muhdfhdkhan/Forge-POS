@@ -33,6 +33,7 @@ NAV_ITEMS: tuple[tuple[str, str, str], ...] = (
     ("sales", "Sales", "sales.view"),
     ("products", "Products", "products.manage"),
     ("purchases", "Purchases", "purchases.manage"),
+    ("expenses", "Expenses", "purchases.manage"),
     ("customers", "Customers", "customers.manage"),
     ("udhaar", "Udhaar", "udhaar.manage"),
     ("reports", "Reports", "reports.view"),
