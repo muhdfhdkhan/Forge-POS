@@ -502,8 +502,9 @@ class ReportsPage(BasePage):
                 error=False,
             )
         else:
+            detail = (job.error or "printer did not respond").rstrip(".")
             self._set_status(
-                f"Printing failed: {job.error or 'printer did not respond'}. Check the receipt printer in Settings > Printing.",
+                f"Printing failed: {detail}. Check the receipt printer in Settings > Printing.",
                 error=True,
             )
 

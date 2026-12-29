@@ -282,8 +282,9 @@ class PurchaseDetailDialog(ModalDialog):
                 style="Hint.TLabel",
             )
         else:
+            detail = (job.error or "printer did not respond").rstrip(".")
             self._note.configure(
-                text=f"Printing failed: {job.error or 'printer did not respond'}. Check the receipt printer in Settings > Printing.",
+                text=f"Printing failed: {detail}. Check the receipt printer in Settings > Printing.",
                 style="SmallError.TLabel",
             )
 

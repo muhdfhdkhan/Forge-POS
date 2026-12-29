@@ -686,7 +686,7 @@ def test_print_purchase_voucher_uses_the_receipt_printer_and_logs_the_job(shop: 
         b"4 pcs x Zinger Burger",
         b"Rs. 1,200.00",
         b"Paid Via: Cash",
-        b"Status:  Posted",
+        b"Status:   Posted",
         b"Morning delivery",
     ):
         assert expected in job.text.encode("cp437", errors="replace"), expected
@@ -713,7 +713,7 @@ def test_print_purchase_preview_reprint_void_and_permissions(shop: Shop) -> None
     assert reprint.status == "preview"
     assert reprint.is_reprint is True
     assert reprint.title == "Reprint Purchase PUR-00001"
-    assert "Status:  VOID" in reprint.text
+    assert "Status:   VOID" in reprint.text
     assert "Void reason: Damaged goods" in reprint.text
     assert "*** REPRINT ***" in reprint.text
 

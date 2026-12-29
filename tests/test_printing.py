@@ -19,12 +19,15 @@ from forgepos.modules.printing import (
     build_escpos,
     build_logo_raster,
     columns_for,
+    detect_printer_transport,
     format_kitchen_slip,
     format_purchase_voucher,
     format_receipt,
     list_windows_printers,
+    windows_gdi_print,
     windows_raw_print,
 )
+from forgepos.modules.printing.service import _gdi_logo_pixels
 from forgepos.modules.products import ProductService
 from forgepos.modules.register import RegisterService
 from forgepos.modules.settings import SettingsService
@@ -45,6 +48,32 @@ class FakeWriter:
         )
 
 
+class FakeGdiWriter:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+        self.error: Exception | None = None
+
+    def __call__(
+        self,
+        printer_name: str,
+        text: str,
+        title: str,
+        copies: int,
+        **options: object,
+    ) -> None:
+        if self.error is not None:
+            raise self.error
+        self.calls.append(
+            {
+                "printer": printer_name,
+                "text": text,
+                "title": title,
+                "copies": copies,
+                **options,
+            }
+        )
+
+
 class Shop:
     def __init__(self, db: Database, audit: AuditRepository, admin) -> None:
         self.db = db
@@ -56,7 +85,10 @@ class Shop:
         self.register = RegisterService(db, audit, self.settings)
         self.orders = OrderService(db, audit, self.settings)
         self.writer = FakeWriter()
-        self.printing = PrintService(db, audit, self.settings, writer=self.writer)
+        self.gdi = FakeGdiWriter()
+        self.printing = PrintService(
+            db, audit, self.settings, writer=self.writer, gdi_writer=self.gdi
+        )
 
         categories = {category.name: category for category in self.catalog.list_categories()}
         self.burger = self.catalog.create_product(
@@ -135,11 +167,11 @@ def test_receipt_80mm_contains_sale_restaurant_and_payment_details(shop: Shop) -
         "Forge Grill",
         "12 Mall Road, Lahore",
         "Tel: 0300-1234567",
-        "Invoice: INV-00001",
-        "Order:   ORD-00001",
-        "Type:    Takeaway",
+        "Invoice:  INV-00001",
+        "Order:    ORD-00001",
+        "Type:     Takeaway",
         "Customer: Walk-in Customer",
-        "Cashier: Administrator",
+        "Cashier:  Administrator",
         "2 x Zinger Burger",
         "@ Rs. 500.00 each",
         "- extra spicy",
@@ -238,7 +270,8 @@ def test_kitchen_slip_hides_prices_unless_the_setting_is_enabled(shop: Shop) -> 
     plain = format_kitchen_slip(sale, settings, "Rs.")
     assert all(len(line) <= 48 for line in plain.splitlines())
     assert "KITCHEN SLIP" in plain
-    assert f"Type:  Dine-in  Table: {table_name}" in plain
+    assert "Type:     Dine-in" in plain
+    assert f"Table:    {table_name}" in plain
     assert "2 x Zinger Burger" in plain
     assert ">> no onions, extra sauce" in plain
     assert "1 x Cola 500ml" in plain
@@ -324,7 +357,7 @@ def test_purchase_voucher_template_shows_items_totals_and_void_warning(shop: Sho
         "Supplier: Metro Foods",
         "Invoice Ref: MF-2211",
         "Paid Via: Cash",
-        "Status:  Posted",
+        "Status:   Posted",
         "10 pcs x Chicken Patty",
         "@ Rs. 200.00 each",
         "5 pack x Burger Buns",
@@ -342,9 +375,56 @@ def test_purchase_voucher_template_shows_items_totals_and_void_warning(shop: Sho
     purchase.status = "void"
     purchase.void_reason = "Wrong supplier invoice"
     voided = format_purchase_voucher(purchase, settings, "Rs.", is_reprint=True)
-    assert "Status:  VOID" in voided
+    assert "Status:   VOID" in voided
     assert "Void reason: Wrong supplier invoice" in voided
     assert "*** REPRINT ***" in voided
+
+
+def test_receipt_wraps_long_restaurant_names_instead_of_truncating(shop: Shop) -> None:
+    long_name = "The Grand Spice Garden Family Restaurant And Banquet Hall"
+    shop.settings.update(
+        shop.admin, {"restaurant_name": long_name, "receipt_width": "58"}
+    )
+    sale = shop.sale()
+    text = format_receipt(sale, shop.settings.get_all(), "Rs.")
+
+    assert all(len(line) <= 32 for line in text.splitlines())
+    header = text.split("=" * 32, 2)[1]
+    assert " ".join(header.split()) == long_name
+    assert "Type:     Takeaway" in text  # detail columns stay aligned
+
+
+def test_voucher_wraps_long_supplier_names_and_uses_dash_when_blank(shop: Shop) -> None:
+    supplier = "Metro Foods Wholesale and Distribution Company Private Limited"
+    purchase = SimpleNamespace(
+        purchase_no="PUR-00009",
+        supplier_name=supplier,
+        invoice_ref="",
+        posted_at="2026-12-25 10:15:00",
+        created_at="2026-12-25 10:15:00",
+        paid_from="cash",
+        status="posted",
+        void_reason="",
+        notes="",
+        total_paisa=0,
+        paid_paisa=0,
+        items=[],
+    )
+    settings = shop.settings.get_all()
+    settings["receipt_width"] = "58"
+    text = format_purchase_voucher(purchase, settings, "Rs.")
+
+    assert all(len(line) <= 32 for line in text.splitlines())
+    lines = text.splitlines()
+    flat = " ".join(line.strip() for line in lines)
+    assert supplier in flat
+    start = next(index for index, line in enumerate(lines) if line.startswith("Supplier:"))
+    assert lines[start + 1].startswith(" " * len("Supplier: "))  # 10-column value margin
+    assert "Invoice Ref" not in text
+
+    purchase.supplier_name = ""
+    blank = format_purchase_voucher(purchase, settings, "Rs.")
+    assert "Supplier: -" in blank
 
 
 # ----------------------------------------------------------------- ESC/POS bytes
@@ -355,6 +435,29 @@ def test_build_escpos_initialises_encodes_and_optionally_cuts() -> None:
     assert b"Hello ?" in data  # characters outside CP437 are replaced, never crash
     assert b"Total: Rs. 10.00" in data
     assert build_escpos("No cut", cut=False).endswith(b"\n\n\n\n")
+
+
+def test_build_escpos_styles_codepage_headings_totals_and_separators() -> None:
+    text = "\n".join(
+        [
+            "=" * 20,
+            "Forge Grill",
+            "=" * 20,
+            "Subtotal            Rs. 10.00",
+            "TOTAL               Rs. 12.00",
+            "Thank you",
+        ]
+    )
+    data = build_escpos(text, cut=False)
+
+    assert b"\x1b\x74\x00" in data  # PC437 code page
+    assert b"\x1b\x32" in data  # default line spacing
+    assert b"\x1b\x61\x00" in data  # left alignment
+    assert b"\x1b\x45\x01Forge Grill\n\x1b\x45\x00" in data
+    assert b"\x1b\x45\x01TOTAL               Rs. 12.00\n\x1b\x45\x00" in data
+    assert b"\x1b\x45\x01Subtotal            Rs. 10.00\n\x1b\x45\x00" in data
+    assert b"\x1b\x45\x01" + ("=" * 20).encode() not in data
+    assert b"Thank you" in data and b"\x1b\x45\x01Thank you" not in data
 
 
 def test_build_logo_raster_encodes_dark_pixels_as_printer_dots(tmp_path) -> None:
@@ -620,7 +723,7 @@ def test_print_kitchen_slip_works_for_saved_open_dine_in_orders(shop: Shop) -> N
     assert job.order_id == order.id
     assert job.reference_type == "order" and job.reference_id == order.id
     assert "KITCHEN SLIP" in job.text
-    assert f"Table: {table.name}" in job.text
+    assert f"Table:    {table.name}" in job.text
     assert "2 x Zinger Burger" in job.text
     assert ">> well done" in job.text
     assert len(shop.writer.calls) == 1
@@ -673,7 +776,13 @@ def test_print_test_page_requires_settings_permission_and_printer_name(shop: Sho
     assert call["printer"] == "POS-80" and call["title"] == "Printer Test Page"
     text = job.text
     assert "Printer Test Page" in text and "POS-80" in text
-    assert all(len(line) <= 32 for line in text.splitlines())
+    assert "Method:" in text
+    assert "Thermal ESC/POS" in text or "Windows printer driver" in text
+    assert all(len(line) <= columns_for(shop.settings.get_all()) for line in text.splitlines())
+
+    shop.settings.update(shop.admin, {"receipt_width": "58"})
+    narrow = shop.printing.print_test_page(shop.admin, "POS-80")
+    assert all(len(line) <= 32 for line in narrow.text.splitlines())
 
 
 def test_print_report_permission_preview_and_printer_output(shop: Shop) -> None:
@@ -698,6 +807,197 @@ def test_print_report_permission_preview_and_printer_output(shop: Shop) -> None:
     assert shop.printing.list_jobs()[0].job_type == "report"
 
 
+# ------------------------------------------------------- printer transports
+@pytest.mark.parametrize(
+    ("info", "expected"),
+    [
+        (
+            {"name": "POS-80", "driver": "POS-80", "port": "USB001", "processor": "winprint"},
+            "raw",
+        ),
+        (
+            {"name": "EPSON TM-T20", "driver": "EPSON TM-T20", "port": "USB001", "processor": "winprint"},
+            "raw",
+        ),
+        (
+            {
+                "name": "Microsoft Print to PDF",
+                "driver": "Microsoft Print To PDF",
+                "port": "PORTPROMPT:",
+                "processor": "winprint",
+            },
+            "gdi",
+        ),
+        (
+            {
+                "name": "Canon LBP6330K PCL5e",
+                "driver": "Canon LBP6330K PCL5e",
+                "port": "USB001",
+                "processor": "winprint",
+            },
+            "gdi",
+        ),
+        (
+            {
+                "name": "OneNote (Desktop)",
+                "driver": "Send to Microsoft OneNote 16 Driver",
+                "port": "nul:",
+                "processor": "winprint",
+            },
+            "gdi",
+        ),
+    ],
+)
+def test_detect_printer_transport_classifies_spooler_info(
+    monkeypatch, info: dict[str, str], expected: str
+) -> None:
+    monkeypatch.setattr(
+        "forgepos.modules.printing.service._windows_printer_info",
+        lambda name: info,
+    )
+    assert detect_printer_transport(info["name"]) == expected
+
+
+def test_detect_printer_transport_returns_none_when_printer_is_unknown_or_blank() -> None:
+    assert detect_printer_transport("") is None
+    assert detect_printer_transport("   ") is None
+    assert detect_printer_transport("ForgePOS No Such Printer 12345") is None
+
+
+def test_resolve_transport_prefers_manual_override_over_detection(
+    shop: Shop, monkeypatch
+) -> None:
+    calls: list[str] = []
+
+    def fake_detect(name: str) -> str:
+        calls.append(name)
+        return "gdi"
+
+    monkeypatch.setattr("forgepos.modules.printing.service.detect_printer_transport", fake_detect)
+    assert shop.printing.resolve_transport("Office Printer", "raw") == "raw"
+    assert shop.printing.resolve_transport("Office Printer", "gdi") == "gdi"
+    assert calls == []  # manual setting never queries the spooler
+    assert shop.printing.resolve_transport("Office Printer", "auto") == "gdi"
+    assert calls == ["Office Printer"]
+
+    monkeypatch.setattr(
+        "forgepos.modules.printing.service.detect_printer_transport", lambda name: None
+    )
+    assert shop.printing.resolve_transport("POS-80", "auto") == "raw"
+    assert shop.printing.resolve_transport("POS-80", "gdi") == "gdi"
+
+
+def test_print_transport_setting_overrides_detected_transport(
+    shop: Shop, monkeypatch
+) -> None:
+    sale = shop.sale()
+    monkeypatch.setattr(
+        "forgepos.modules.printing.service.detect_printer_transport", lambda name: "gdi"
+    )
+    shop.settings.update(
+        shop.admin,
+        {
+            "receipt_printer": "POS-80",
+            "print_mode": "customer",
+            "print_transport": "raw",
+        },
+    )
+    forced_raw = shop.printing.print_order(shop.admin, sale.id)
+    assert forced_raw.jobs[0].status == "printed"
+    assert len(shop.writer.calls) == 1 and shop.gdi.calls == []
+
+    monkeypatch.setattr(
+        "forgepos.modules.printing.service.detect_printer_transport", lambda name: "raw"
+    )
+    shop.settings.update(shop.admin, {"receipt_printer": "Office Printer", "print_transport": "gdi"})
+    forced_gdi = shop.printing.print_order(shop.admin, sale.id, mode="customer")
+    assert forced_gdi.jobs[0].status == "printed"
+    assert len(shop.gdi.calls) == 1
+    assert shop.gdi.calls[0]["printer"] == "Office Printer"
+    assert len(shop.writer.calls) == 1  # no extra raw job
+
+
+def test_gdi_printer_receives_rendered_text_layout_options_and_logo(
+    shop: Shop, tmp_path, monkeypatch
+) -> None:
+    from PIL import Image
+
+    monkeypatch.setenv("FORGEPOS_DATA_DIR", str(tmp_path / "data"))
+    source = tmp_path / "logo.png"
+    Image.new("RGB", (40, 20), (200, 30, 30)).save(source)
+    updated = shop.settings.update(
+        shop.admin,
+        {
+            "restaurant_logo": str(source),
+            "receipt_printer": "Office Printer",
+            "kitchen_printer": "Office Kitchen",
+            "print_mode": "both",
+            "receipt_width": "58",
+        },
+    )
+    monkeypatch.setattr(
+        "forgepos.modules.printing.service.detect_printer_transport", lambda name: "gdi"
+    )
+    sale = shop.sale()
+
+    outcome = shop.printing.print_order(shop.admin, sale.id, copies=2)
+
+    assert [job.status for job in outcome.jobs] == ["printed", "printed"]
+    assert shop.writer.calls == []
+    receipt, kitchen = shop.gdi.calls
+    assert receipt["printer"] == "Office Printer"
+    assert receipt["title"] == "Receipt INV-00001"
+    assert receipt["copies"] == 2
+    assert receipt["receipt_width"] == "58"
+    assert str(receipt["logo_path"]) == updated["restaurant_logo"]
+    assert "INV-00001" in receipt["text"] and "TOTAL" in receipt["text"]
+    assert kitchen["printer"] == "Office Kitchen"
+    assert kitchen["title"] == "Kitchen ORD-00001"
+    assert kitchen["logo_path"] is None
+    assert "KITCHEN SLIP" in kitchen["text"]
+    assert shop.printing.list_jobs()[0].status == "printed"
+
+
+def test_gdi_printer_failure_is_logged_and_never_raises(shop: Shop, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "forgepos.modules.printing.service.detect_printer_transport", lambda name: "gdi"
+    )
+    shop.settings.update(
+        shop.admin, {"receipt_printer": "Office Printer", "print_mode": "customer"}
+    )
+    sale = shop.sale()
+    shop.gdi.error = ForgeError("Printer 'Office Printer' is not available (Windows error 1801).")
+
+    outcome = shop.printing.print_order(shop.admin, sale.id)
+
+    assert outcome.has_failures
+    assert [job.status for job in outcome.jobs] == ["failed"]
+    assert "not available" in outcome.jobs[0].error
+    assert outcome.jobs[0].text  # preview text is still available
+    rows = shop.rows("SELECT * FROM print_jobs ORDER BY id")
+    assert [row["status"] for row in rows] == ["failed"]
+    assert "not available" in rows[0]["error"]
+    assert shop.rows("SELECT action FROM audit_logs ORDER BY id")[-1]["action"] == "print.failed"
+    assert shop.writer.calls == []
+
+
+def test_gdi_logo_pixels_converts_rgb_to_padded_bgr_dib(tmp_path) -> None:
+    from PIL import Image
+
+    assert _gdi_logo_pixels(None, 100, 100) is None
+    assert _gdi_logo_pixels(tmp_path / "missing.png", 100, 100) is None
+
+    source = tmp_path / "logo.png"
+    Image.new("RGB", (4, 2), (10, 20, 30)).save(source)
+    result = _gdi_logo_pixels(source, 4, 2)
+    assert result is not None
+    width, height, pixels = result
+    assert (width, height) == (4, 2)
+    stride = (width * 3 + 3) & ~3
+    assert len(pixels) == stride * height
+    assert pixels[:3] == bytes((30, 20, 10))  # blue, green, red
+
+
 # ------------------------------------------------------------- Windows spooler
 def test_list_windows_printers_returns_a_list() -> None:
     printers = list_windows_printers()
@@ -713,3 +1013,11 @@ def test_windows_raw_print_reports_missing_printer_clearly() -> None:
         windows_raw_print("ForgePOS No Such Printer 12345", b"hello")
     with pytest.raises(ForgeError, match="No printer name"):
         windows_raw_print("  ", b"hello")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows GDI only")
+def test_windows_gdi_print_reports_missing_printer_clearly() -> None:
+    with pytest.raises(ForgeError, match="not available"):
+        windows_gdi_print("ForgePOS No Such Printer 12345", "hello")
+    with pytest.raises(ForgeError, match="No printer name"):
+        windows_gdi_print("  ", "hello")

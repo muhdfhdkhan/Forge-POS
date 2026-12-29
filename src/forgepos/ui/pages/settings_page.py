@@ -22,6 +22,14 @@ PRINT_MODE_LABELS: dict[str, str] = {
     "both": "Both receipt and kitchen slip",
 }
 PRINT_MODE_CODES: dict[str, str] = {label: code for code, label in PRINT_MODE_LABELS.items()}
+PRINT_TRANSPORT_LABELS: dict[str, str] = {
+    "auto": "Auto (thermal ESC/POS or Windows driver)",
+    "raw": "Thermal printer (raw ESC/POS)",
+    "gdi": "Windows printer driver (graphics)",
+}
+PRINT_TRANSPORT_CODES: dict[str, str] = {
+    label: code for code, label in PRINT_TRANSPORT_LABELS.items()
+}
 
 
 class SettingsPage(BasePage):
@@ -48,6 +56,10 @@ class SettingsPage(BasePage):
         stored_mode = values.get("print_mode", "both")
         self.print_mode_var = tk.StringVar(
             value=PRINT_MODE_LABELS.get(stored_mode, PRINT_MODE_LABELS["both"])
+        )
+        stored_transport = values.get("print_transport", "auto")
+        self.print_transport_var = tk.StringVar(
+            value=PRINT_TRANSPORT_LABELS.get(stored_transport, PRINT_TRANSPORT_LABELS["auto"])
         )
         self.receipt_printer_var = tk.StringVar(value=values.get("receipt_printer", ""))
         self.kitchen_printer_var = tk.StringVar(value=values.get("kitchen_printer", ""))
@@ -280,6 +292,19 @@ class SettingsPage(BasePage):
             stretch=False,
             hint="Pre-selected in the Sale Complete pop-up after every sale. Staff can still pick another option for that sale.",
         )
+        add(
+            "Printing method",
+            ttk.Combobox(
+                grid,
+                textvariable=self.print_transport_var,
+                values=tuple(PRINT_TRANSPORT_LABELS.values()),
+                state="readonly",
+                style="Form.TCombobox",
+                width=38,
+            ),
+            stretch=False,
+            hint="Auto sends raw ESC/POS to thermal receipt printers and uses the Windows printer driver for office printers, PDF and OneNote. Override only if needed.",
+        )
         printer_values = tuple(self._printers)
         add(
             "Receipt printer",
@@ -354,8 +379,9 @@ class SettingsPage(BasePage):
         if job.status == "printed":
             self._set_print_note(f"Test page sent to {printer}.", error=False)
         else:
+            detail = (job.error or "printer did not respond").rstrip(".")
             self._set_print_note(
-                f"Test page failed: {job.error or 'printer did not respond'}. Check the printer name and that it is online.",
+                f"Test page failed: {detail}. Check the printer name and that it is online.",
                 error=True,
             )
 
@@ -891,6 +917,7 @@ class SettingsPage(BasePage):
             "closing_time": self.time_var.get(),
             "auto_close_grace_minutes": self.grace_var.get(),
             "print_mode": PRINT_MODE_CODES.get(self.print_mode_var.get(), "both"),
+            "print_transport": PRINT_TRANSPORT_CODES.get(self.print_transport_var.get(), "auto"),
             "receipt_printer": self.receipt_printer_var.get(),
             "kitchen_printer": self.kitchen_printer_var.get(),
             "kitchen_show_prices": "1" if self.kitchen_prices_var.get() else "0",

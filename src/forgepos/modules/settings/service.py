@@ -29,6 +29,7 @@ DEFAULTS: dict[str, str] = {
     "auto_close_grace_minutes": "15",
     # ---- printing ---------------------------------------------------------
     "print_mode": "both",
+    "print_transport": "auto",
     "receipt_printer": "",
     "kitchen_printer": "",
     "kitchen_show_prices": "0",
@@ -48,6 +49,12 @@ PRINT_MODES: dict[str, str] = {
     "customer": "Customer receipt only",
     "kitchen": "Kitchen slip only",
     "both": "Both receipt and kitchen slip",
+}
+
+PRINT_TRANSPORTS: dict[str, str] = {
+    "auto": "Auto (thermal ESC/POS or Windows driver)",
+    "raw": "Thermal printer (raw ESC/POS)",
+    "gdi": "Windows printer driver (graphics)",
 }
 
 _TIME_PATTERN = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
@@ -208,6 +215,13 @@ class SettingsService:
             if mode not in PRINT_MODES:
                 raise ForgeError("Print mode must be customer, kitchen or both.")
             cleaned["print_mode"] = mode
+        if "print_transport" in cleaned:
+            transport = cleaned["print_transport"].lower()
+            if transport not in PRINT_TRANSPORTS:
+                raise ForgeError(
+                    "Printing method must be auto, thermal ESC/POS or Windows printer driver."
+                )
+            cleaned["print_transport"] = transport
         if "receipt_printer" in cleaned and len(cleaned["receipt_printer"]) > 120:
             raise ForgeError("Receipt printer name is too long.")
         if "kitchen_printer" in cleaned and len(cleaned["kitchen_printer"]) > 120:

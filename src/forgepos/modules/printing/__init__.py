@@ -11,10 +11,12 @@ from forgepos.modules.printing.service import (
     build_escpos,
     build_logo_raster,
     columns_for,
+    detect_printer_transport,
     format_kitchen_slip,
     format_purchase_voucher,
     format_receipt,
     list_windows_printers,
+    windows_gdi_print,
     windows_raw_print,
 )
 
@@ -29,9 +31,11 @@ __all__ = [
     "build_escpos",
     "build_logo_raster",
     "columns_for",
+    "detect_printer_transport",
     "format_kitchen_slip",
     "format_purchase_voucher",
     "format_receipt",
     "list_windows_printers",
+    "windows_gdi_print",
     "windows_raw_print",
 ]

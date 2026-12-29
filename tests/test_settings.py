@@ -97,6 +97,7 @@ def test_update_rejects_unknown_keys(settings: SettingsService, admin) -> None:
         ({"auto_close_grace_minutes": "241"}, "whole number"),
         ({"auto_close_grace_minutes": "ten"}, "whole number"),
         ({"tax_enabled": "maybe"}, "on or off"),
+        ({"print_transport": "usb"}, "Printing method"),
     ],
 )
 def test_update_validation(settings: SettingsService, admin, values, message) -> None:
@@ -118,6 +119,7 @@ def test_failed_update_does_not_write_audit_event(
 def test_printing_backup_and_activation_defaults(settings: SettingsService) -> None:
     values = settings.get_all()
     assert values["print_mode"] == "both"
+    assert values["print_transport"] == "auto"
     assert values["receipt_printer"] == ""
     assert values["kitchen_printer"] == ""
     assert values["kitchen_show_prices"] == "0"
@@ -135,16 +137,21 @@ def test_printing_settings_validate_and_normalise(settings: SettingsService, adm
         admin,
         {
             "print_mode": "BOTH",
+            "print_transport": "GDI",
             "receipt_printer": " EPSON TM-T20 ",
             "kitchen_printer": "Kitchen Thermal",
             "kitchen_show_prices": "yes",
         },
     )
     assert updated["print_mode"] == "both"
+    assert updated["print_transport"] == "gdi"
     assert updated["receipt_printer"] == "EPSON TM-T20"
     assert updated["kitchen_printer"] == "Kitchen Thermal"
     assert updated["kitchen_show_prices"] == "1"
     assert settings.update(admin, {"kitchen_show_prices": "off"})["kitchen_show_prices"] == "0"
+    for transport in ("auto", "RAW", "Gdi"):
+        saved = settings.update(admin, {"print_transport": transport})
+        assert saved["print_transport"] == transport.lower()
     with pytest.raises(ForgeError, match="customer, kitchen or both"):
         settings.update(admin, {"print_mode": "email"})
 
