@@ -13,6 +13,7 @@ from forgepos.core.audit import AuditRepository
 from forgepos.core.database import Database
 from forgepos.core.errors import ForgeError, PermissionDenied
 from forgepos.modules.customers import CustomerService
+from forgepos.modules.expenses import ExpenseService
 from forgepos.modules.orders import CartItemInput, OrderService, PaymentInput
 from forgepos.modules.products import ProductService
 from forgepos.modules.purchases import PurchaseItemInput, PurchaseService
@@ -35,6 +36,7 @@ class Shop:
         self.register = RegisterService(db, audit, self.settings)
         self.orders = OrderService(db, audit, self.settings)
         self.purchases = PurchaseService(db, audit)
+        self.expenses = ExpenseService(db, audit)
         self.udhaar = UdhaarService(db, audit)
         self.reports = ReportService(db, audit, self.settings, self.register)
         categories = {item.name: item for item in self.catalog.list_categories()}
@@ -565,6 +567,112 @@ def test_purchase_supplier_and_expense_reports(shop: Shop) -> None:
     assert ("Paid from", "Cash") in cash.filters
 
 
+def test_expenses_report_excludes_voided_expenses(shop: Shop) -> None:
+    kept = shop.purchases.record_expense(
+        shop.admin, category="Rent", description="Shop rent", amount_paisa=50000, paid_from="bank"
+    )
+    voided = shop.purchases.record_expense(
+        shop.admin, category="Rent", description="Duplicate rent", amount_paisa=40000, paid_from="bank"
+    )
+    shop.expenses.void_expense(shop.admin, voided.id, "Entered twice")
+    report = shop.reports.expenses(shop.admin)
+    assert [row["category"] for row in report.rows] == ["Rent"]
+    assert dict(report.summary)["Expenses"] == "1"
+    assert dict(report.summary)["Total"] == "Rs. 500.00"
+    assert any("Voided expenses are excluded" in note for note in report.notes)
+    assert kept.id != voided.id
+
+
+# --------------------------------------------------------------- profit & loss
+def test_profit_and_loss_report_includes_revenue_cogs_and_expenses(shop: Shop) -> None:
+    shop.make_sale(
+        [CartItemInput(shop.burger.id, 2), CartItemInput(shop.cola.id, 1)],
+        discount_paisa=10000,
+        completed_at="2026-02-01 10:00:00",
+    )
+    shop.make_sale(
+        [CartItemInput(shop.burger.id, 1)],
+        order_type="delivery",
+        delivery_charge_paisa=5000,
+        customer_name="Walk-in Delivery",
+        customer_phone="0300-5556666",
+        delivery_address="House 5, Street 6",
+        payments=[PaymentInput("card", 55000)],
+        completed_at="2026-02-02 11:00:00",
+    )
+    shop.purchases.create_purchase(
+        shop.admin,
+        supplier_id=shop.supplier.id,
+        paid_from="bank",
+        items=[
+            PurchaseItemInput(shop.burger.id, 10, 30000, "pcs"),
+            PurchaseItemInput(shop.cola.id, 5, 5000, "pcs"),
+        ],
+    )
+    rent = shop.purchases.record_expense(
+        shop.admin, category="Rent", description="Shop rent", amount_paisa=50000, paid_from="bank"
+    )
+    electricity = shop.purchases.record_expense(
+        shop.admin, category="Electricity", description="Electric bill", amount_paisa=15000
+    )
+    transport = shop.purchases.record_expense(
+        shop.admin, category="Transport", description="Delivery fuel", amount_paisa=5000
+    )
+    voided = shop.purchases.record_expense(
+        shop.admin, category="Gas", description="Duplicate cylinder", amount_paisa=14000, paid_from="bank"
+    )
+    shop.expenses.void_expense(shop.admin, voided.id, "Duplicate entry")
+    shop.execute(
+        "UPDATE expenses SET created_at = '2026-02-10 12:00:00' WHERE id IN (?, ?, ?, ?)",
+        (rent.id, electricity.id, transport.id, voided.id),
+    )
+
+    report = shop.reports.profit_loss(shop.admin)
+    assert report.key == "profit_loss"
+    assert report.title == "Profit & Loss"
+    by_line = {row["line"]: row["amount"] for row in report.rows}
+    assert by_line["Gross Sales"] == 160000
+    assert by_line["Less: Discounts"] == -10000
+    assert by_line["Delivery Charges"] == 5000
+    assert by_line["Net Sales"] == 155000
+    assert by_line["Cost of Goods Sold (estimated)"] == -95000
+    assert by_line["Gross Profit"] == 60000
+    assert by_line["Rent"] == -50000
+    assert by_line["Electricity"] == -15000
+    assert by_line["Transport"] == -5000
+    assert "Gas" not in by_line
+    assert by_line["Total Operating Expenses"] == -70000
+    assert by_line["Net Profit / (Loss)"] == -10000
+    summary = dict(report.summary)
+    assert summary["Completed Sales"] == "2"
+    assert summary["Gross Sales"] == "Rs. 1,600.00"
+    assert summary["Net Sales"] == "Rs. 1,550.00"
+    assert summary["Cost of Goods Sold (Estimated)"] == "Rs. 950.00"
+    assert summary["Gross Profit"] == "Rs. 600.00"
+    assert summary["Total Operating Expenses"] == "Rs. 700.00"
+    assert summary["Net Profit / (Loss)"] == "-Rs. 100.00"
+    assert summary["Net Profit Margin"] == "-6.5%"
+    assert any("sales tax collected is excluded" in note for note in report.notes)
+    assert any("voided expenses are excluded" in note.lower() for note in report.notes)
+    assert "Profit & Loss" in report.to_text()
+    assert len(report.display_rows()) == len(report.rows)
+
+    ranged = shop.reports.profit_loss(shop.admin, date_from="2026-02-01", date_to="2026-02-28")
+    assert dict(ranged.summary)["Net Profit / (Loss)"] == "-Rs. 100.00"
+    empty = shop.reports.profit_loss(shop.admin, date_from="2026-03-01", date_to="2026-03-31")
+    assert dict(empty.summary)["Net Profit / (Loss)"] == "Rs. 0.00"
+    assert dict(empty.summary)["Net Profit Margin"] == "-"
+    with pytest.raises(PermissionDenied):
+        shop.reports.profit_loss(restricted(shop))
+
+
+def test_profit_and_loss_notes_uncosted_units(shop: Shop) -> None:
+    shop.make_sale([CartItemInput(shop.water.id, 1)])
+    report = shop.reports.profit_loss(shop.admin)
+    assert dict(report.summary)["Cost of Goods Sold (Estimated)"] == "Rs. 0.00"
+    assert any("no purchase cost on record" in note for note in report.notes)
+
+
 # ------------------------------------------------------------- stock reports
 def test_stock_on_hand_low_stock_and_movements(shop: Shop) -> None:
     shop.purchases.create_purchase(
@@ -960,7 +1068,7 @@ def test_report_definitions_and_run_dispatch(shop: Shop) -> None:
         shop.admin, shop.admin.id, 5000, reason="Advance"
     )
 
-    assert len(REPORT_DEFINITIONS) == 20
+    assert len(REPORT_DEFINITIONS) == 21
     for definition in REPORT_DEFINITIONS:
         kwargs: dict[str, object] = {}
         if definition.requires == "customer":

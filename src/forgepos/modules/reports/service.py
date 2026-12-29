@@ -27,6 +27,7 @@ from forgepos.core.database import Database
 from forgepos.core.errors import ForgeError
 from forgepos.core.money import format_amount, format_money
 from forgepos.modules.auth.permissions import require_permission
+from forgepos.modules.expenses import EXPENSE_CATEGORIES, EXPENSE_PAID_FROM_LABELS
 from forgepos.modules.settings import SettingsService
 
 ORDER_TYPE_LABELS: dict[str, str] = {
@@ -46,16 +47,6 @@ PAID_FROM_LABELS: dict[str, str] = {
     "credit": "Supplier Credit (Payable)",
 }
 PURCHASE_STATUS_LABELS: dict[str, str] = {"posted": "Posted", "void": "Void"}
-EXPENSE_PAID_FROM_LABELS: dict[str, str] = {"cash": "Cash", "bank": "Bank"}
-EXPENSE_CATEGORIES: tuple[str, ...] = (
-    "Rent",
-    "Electricity",
-    "Gas",
-    "Internet",
-    "Repairs",
-    "Transport",
-    "Other",
-)
 CUSTOMER_ENTRY_LABELS: dict[str, str] = {
     "opening": "Opening balance",
     "credit_sale": "Credit sale",
@@ -231,6 +222,11 @@ REPORT_DEFINITIONS: tuple[ReportDefinition, ...] = (
         "Employee Advance Ledger",
         "Advances, repayments and adjustments for one employee.",
         requires="employee",
+    ),
+    ReportDefinition(
+        "profit_loss",
+        "Profit & Loss",
+        "Sales revenue, estimated cost of goods sold, operating expenses and net profit for the period.",
     ),
     ReportDefinition(
         "expenses",
@@ -2507,6 +2503,191 @@ class ReportService:
             ("Balance is the outstanding advance after each entry.",),
         )
 
+    # ------------------------------------------------------- profit & loss
+    def profit_loss(
+        self,
+        actor: object,
+        *,
+        date_from: object = None,
+        date_to: object = None,
+    ) -> ReportResult:
+        """Profit & Loss statement: net sales, estimated COGS, expenses, net profit."""
+        require_permission(actor, "reports.view")
+        start, end = _validate_range(date_from, date_to)
+        order_clauses = ["o.status = 'completed'"]
+        order_params: list[object] = []
+        if start:
+            order_clauses.append("date(o.completed_at) >= ?")
+            order_params.append(start)
+        if end:
+            order_clauses.append("date(o.completed_at) <= ?")
+            order_params.append(end)
+        order_where = " AND ".join(order_clauses)
+        expense_clauses = ["e.status = 'posted'"]
+        expense_params: list[object] = []
+        if start:
+            expense_clauses.append("date(e.created_at) >= ?")
+            expense_params.append(start)
+        if end:
+            expense_clauses.append("date(e.created_at) <= ?")
+            expense_params.append(end)
+        expense_where = " AND ".join(expense_clauses)
+
+        with closing(self._db.connect()) as conn:
+            sales = conn.execute(
+                f"""
+                SELECT COUNT(*) AS orders,
+                       COALESCE(SUM(o.subtotal_paisa), 0) AS gross_sales,
+                       COALESCE(SUM(o.discount_paisa), 0) AS discounts,
+                       COALESCE(SUM(o.delivery_charge_paisa), 0) AS delivery,
+                       COALESCE(SUM(o.tax_paisa), 0) AS tax,
+                       COALESCE(SUM(o.total_paisa), 0) AS total
+                FROM orders o
+                WHERE {order_where}
+                """,
+                order_params,
+            ).fetchone()
+            sold_items = conn.execute(
+                f"""
+                SELECT oi.product_id AS product_id, SUM(oi.quantity) AS qty
+                FROM order_items oi
+                JOIN orders o ON o.id = oi.order_id
+                WHERE {order_where}
+                GROUP BY oi.product_id
+                """,
+                order_params,
+            ).fetchall()
+            cost_rows = conn.execute(
+                """
+                SELECT pi.product_id AS product_id, pi.unit_cost_paisa AS unit_cost
+                FROM purchase_items pi
+                JOIN purchases pu ON pu.id = pi.purchase_id
+                WHERE pu.status = 'posted' AND pi.product_id IS NOT NULL
+                ORDER BY COALESCE(pu.posted_at, pu.created_at) DESC, pu.id DESC, pi.id DESC
+                """
+            ).fetchall()
+            expense_rows = conn.execute(
+                f"""
+                SELECT e.category AS category,
+                       COUNT(*) AS entries,
+                       COALESCE(SUM(e.amount_paisa), 0) AS total
+                FROM expenses e
+                WHERE {expense_where}
+                GROUP BY e.category
+                """,
+                expense_params,
+            ).fetchall()
+
+        cost_map: dict[int, int] = {}
+        for row in cost_rows:
+            pid = int(row["product_id"])
+            if pid not in cost_map:
+                cost_map[pid] = int(row["unit_cost"])
+        cost_of_goods = 0
+        uncosted_qty = 0
+        for row in sold_items:
+            qty = int(row["qty"])
+            pid = int(row["product_id"]) if row["product_id"] is not None else None
+            unit_cost = cost_map.get(pid) if pid is not None else None
+            if unit_cost is None:
+                uncosted_qty += qty
+            else:
+                cost_of_goods += qty * unit_cost
+
+        orders = int(sales["orders"])
+        gross_sales = int(sales["gross_sales"])
+        discounts = int(sales["discounts"])
+        delivery = int(sales["delivery"])
+        tax = int(sales["tax"])
+        net_sales = gross_sales - discounts + delivery
+        gross_profit = net_sales - cost_of_goods
+
+        expenses_by_category: dict[str, int] = {}
+        for row in expense_rows:
+            amount = int(row["total"])
+            if amount:
+                expenses_by_category[str(row["category"])] = amount
+        ordered_categories = [
+            category for category in EXPENSE_CATEGORIES if category in expenses_by_category
+        ]
+        ordered_categories += sorted(
+            category
+            for category in expenses_by_category
+            if category not in EXPENSE_CATEGORIES
+        )
+        total_expenses = sum(expenses_by_category.values())
+        net_profit = gross_profit - total_expenses
+        margin_pct = (net_profit / net_sales * 100.0) if net_sales else None
+
+        rows: list[dict[str, object]] = [
+            {"section": "Revenue", "line": "Gross Sales", "amount": gross_sales},
+            {"section": "Revenue", "line": "Less: Discounts", "amount": -discounts},
+            {"section": "Revenue", "line": "Delivery Charges", "amount": delivery},
+            {"section": "Revenue", "line": "Net Sales", "amount": net_sales},
+            {
+                "section": "Cost of Sales",
+                "line": "Cost of Goods Sold (estimated)",
+                "amount": -cost_of_goods,
+            },
+            {"section": "Cost of Sales", "line": "Gross Profit", "amount": gross_profit},
+        ]
+        for category in ordered_categories:
+            rows.append(
+                {
+                    "section": "Operating Expenses",
+                    "line": category,
+                    "amount": -expenses_by_category[category],
+                }
+            )
+        rows.append(
+            {
+                "section": "Operating Expenses",
+                "line": "Total Operating Expenses",
+                "amount": -total_expenses,
+            }
+        )
+        rows.append({"section": "Result", "line": "Net Profit / (Loss)", "amount": net_profit})
+
+        symbol = self._symbol()
+        columns = (
+            ReportColumn("section", "Section"),
+            ReportColumn("line", "Line Item"),
+            ReportColumn("amount", "Amount", "money"),
+        )
+        summary = (
+            ("Completed Sales", str(orders)),
+            ("Gross Sales", format_money(gross_sales, symbol)),
+            ("Discounts", format_money(discounts, symbol)),
+            ("Net Sales", format_money(net_sales, symbol)),
+            ("Cost of Goods Sold (Estimated)", format_money(cost_of_goods, symbol)),
+            ("Gross Profit", format_money(gross_profit, symbol)),
+            ("Total Operating Expenses", format_money(total_expenses, symbol)),
+            ("Net Profit / (Loss)", format_money(net_profit, symbol)),
+            (
+                "Net Profit Margin",
+                f"{margin_pct:.1f}%" if margin_pct is not None else "-",
+            ),
+            ("Sales Tax Collected (not revenue)", format_money(tax, symbol)),
+        )
+        notes: list[str] = [
+            "Net Sales = Gross Sales - Discounts + Delivery Charges; sales tax collected is excluded from revenue.",
+            "Cost of Goods Sold is estimated using the latest posted purchase unit cost for products with purchase history.",
+            "Operating expenses are posted entries from the Expenses module; voided expenses are excluded.",
+        ]
+        if uncosted_qty:
+            notes.append(
+                f"{uncosted_qty} sold unit(s) had no purchase cost on record and are not included in Cost of Goods Sold."
+            )
+        return self._result(
+            "profit_loss",
+            "Profit & Loss",
+            _period_filters(start, end),
+            columns,
+            rows,
+            summary,
+            notes,
+        )
+
     # ---------------------------------------------------------- expense reports
     def expenses(
         self,
@@ -2519,7 +2700,7 @@ class ReportService:
     ) -> ReportResult:
         require_permission(actor, "reports.view")
         start, end = _validate_range(date_from, date_to)
-        clauses = ["1 = 1"]
+        clauses = ["e.status = 'posted'"]
         params: list[object] = []
         extra: list[tuple[str, str]] = []
         if start:
@@ -2601,6 +2782,7 @@ class ReportService:
             columns,
             rows,
             summary,
+            ("Voided expenses are excluded from this report.",),
         )
 
     # ------------------------------------------------------------ shift reports

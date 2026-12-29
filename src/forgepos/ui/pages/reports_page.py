@@ -8,7 +8,7 @@ from tkinter import filedialog, ttk
 
 from forgepos.core.errors import ForgeError
 from forgepos.modules.printing import columns_for
-from forgepos.modules.purchases import EXPENSE_CATEGORIES
+from forgepos.modules.expenses import EXPENSE_CATEGORIES
 from forgepos.modules.reports import REPORT_DEFINITIONS, ReportDefinition, ReportResult
 from forgepos.ui.pages.base import BasePage
 from forgepos.ui.pages.common import autowrap
@@ -59,7 +59,7 @@ class ReportsPage(BasePage):
         ttk.Label(titles, text="Reports", style="PageTitle.TLabel").pack(anchor="w")
         ttk.Label(
             titles,
-            text="Sales, purchases, stock, udhaar, expenses and register reports with print and CSV/PDF/Excel export.",
+            text="Sales, Profit & Loss, purchases, stock, udhaar, expenses and register reports with print and CSV/PDF/Excel export.",
             style="PageSub.TLabel",
         ).pack(anchor="w", pady=(1, 0))
 
