@@ -364,26 +364,54 @@ Use Save Settings and Cancel buttons at the bottom. Warn before changing printer
 
 ## 14. Receipt design
 
-### Customer slip (minimal)
-Restaurant name
-Address / phone
---------------------------------
-Invoice / order number
-Date and time
-Order type / table
---------------------------------
-Qty  Item            Amount
-...
---------------------------------
-Subtotal
-Discount
-Delivery
-TOTAL
-Paid / Balance
-Payment method
---------------------------------
-Thank you
-Developed by National Tech Forge
+### Customer slip (Thermal Invoice Design)
+80 mm thermal roll, auto height, 72 mm printable width, black on white only, zero page
+margin, dashed dividers. Font stack in the web reference is `"Segoe UI", Arial,
+sans-serif`; thermal printers use their built-in monospaced font and GDI printing uses
+fixed-width 12/13/15 px-equivalent body/strong/title weights to keep columns aligned.
+
+```
+          {business_name}
+       {address_line_1, city}
+         {phone_1}, {phone_2}
+               {status}
+Token# {token}            {order_type}
+--------------------------------------
+Order ID {order_id}   Date: {created_at}
+Invoice#: {invoice_no}    User: {user}
+Order Type: {order_type}
+--------------------------------------
+             Order Detail
+Item                  Qty  Rate  Total
+{item_name}           {q}  {r}   {t}
+--------------------------------------
+Sub Total                  {subtotal} Rs
+GRAND TOTAL             {grand_total} Rs
+Payment Mode : {mode}      {received} Rs
+Change Due                   {change} Rs
+Paid At: [{paid_at}]
+Paid By: {paid_by}
+--------------------------------------
+           Customer Detail
+{customer_name}
+Order-Taker: {order_taker}   Printed: {printed_at}
+--------------------------------------
+    For any Complaint & Suggestions
+    Please Contact us @ {complaint_phone}
+--------------------------------------
+ Software Developed by National Tech Forge
+                Visit us on
+  https://nationaltechforge.netlify.app/
+```
+
+- Item names wrap; Qty, Rate and Total stay right aligned without wrapping and use
+  thousands separators (Rate/Total without a currency prefix; totals rows append `Rs`).
+- Status is `Paid` only after payment is recorded (with nothing due); otherwise
+  `Unpaid`. Unpaid orders hide Payment Mode, Change Due, Paid At and Paid By.
+- Default customer name is `Walk-In`. Date is `dd/mm/yy hh:mm am/pm`; Paid At is
+  `dd-mm-yyyy hh:mm:ss am/pm`. Reprints keep original order/paid times and refresh only
+  the Printed time.
+- The footer is fixed developer attribution; custom receipt footer text was removed.
 
 ### Kitchen slip
 RESTAURANT NAME

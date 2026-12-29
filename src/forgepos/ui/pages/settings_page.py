@@ -42,7 +42,6 @@ class SettingsPage(BasePage):
         self.logo_var = tk.StringVar(value=values.get("restaurant_logo", ""))
         self.code_var = tk.StringVar(value=values.get("currency_code", ""))
         self.symbol_var = tk.StringVar(value=values.get("currency_symbol", ""))
-        self.footer_var = tk.StringVar(value=values.get("receipt_footer", ""))
         stored_width = values.get("receipt_width", "80")
         self.width_var = tk.StringVar(value=f"{stored_width} mm")
         self.backup_var = tk.StringVar(value=values.get("backup_location", ""))
@@ -152,8 +151,16 @@ class SettingsPage(BasePage):
         self._heading(profile, "Restaurant Profile", "Shown in the header and printed on receipts.")
         grid, add = self._form(profile)
         add("Restaurant name", ttk.Entry(grid, textvariable=self.name_var, style="Form.TEntry"))
-        add("Phone", ttk.Entry(grid, textvariable=self.phone_var, style="Form.TEntry"))
-        add("Address", ttk.Entry(grid, textvariable=self.address_var, style="Form.TEntry"))
+        add(
+            "Phone",
+            ttk.Entry(grid, textvariable=self.phone_var, style="Form.TEntry"),
+            hint="Separate two numbers with a comma to print both on customer receipts.",
+        )
+        add(
+            "Address",
+            ttk.Entry(grid, textvariable=self.address_var, style="Form.TEntry"),
+            hint="Address line and city, for example: 12 Mall Road, Lahore.",
+        )
         logo_box = ttk.Frame(grid, style="White.TFrame")
         ttk.Entry(logo_box, textvariable=self.logo_var, style="Form.TEntry").pack(
             side="left", fill="x", expand=True
@@ -197,7 +204,6 @@ class SettingsPage(BasePage):
         grid, add = self._form(receipt)
         add("Currency code", ttk.Entry(grid, textvariable=self.code_var, style="Form.TEntry"), stretch=False)
         add("Currency symbol", ttk.Entry(grid, textvariable=self.symbol_var, style="Form.TEntry"), stretch=False)
-        add("Receipt footer", ttk.Entry(grid, textvariable=self.footer_var, style="Form.TEntry"))
         width_box = ttk.Combobox(
             grid,
             textvariable=self.width_var,
@@ -908,7 +914,6 @@ class SettingsPage(BasePage):
             "restaurant_logo": self.logo_var.get(),
             "currency_code": self.code_var.get(),
             "currency_symbol": self.symbol_var.get(),
-            "receipt_footer": self.footer_var.get(),
             "receipt_width": width,
             "backup_location": self.backup_var.get(),
             "tax_enabled": "1" if self.tax_enabled_var.get() else "0",

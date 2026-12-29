@@ -23,7 +23,7 @@ Deliver a dependable single-computer Windows POS for a fast-food shop. The MVP m
 ### Included in MVP
 
 - Login, password hashing and role permissions
-- Restaurant profile, logo, address, phone and receipt footer
+- Restaurant profile, logo, address and phone
 - Product categories and products
 - Takeaway, Delivery and Dine-in order types
 - Takeaway selected by default

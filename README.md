@@ -54,11 +54,17 @@ copied to another computer (Send OTP → 6-digit code e-mailed to the owner → 
   open/dine-in order before payment), purchase voucher, report print and test page.
   Automatic transport sends raw ESC/POS to thermal receipt printers and renders through
   the Windows printer driver (GDI) for office, PDF and OneNote printers, with a manual
-  Printing method override in Settings. 58 mm or 80 mm layout with aligned wrapped
-  details, bold headings/totals and reprints marked `*** REPRINT ***`. The restaurant
-  logo is printed at the top of customer receipts (and shown in the receipt preview).
-  With no printer selected the text is shown as a preview and the job is logged; a
-  printer failure never loses a sale.
+  Printing method override in Settings. The customer receipt follows the Thermal
+  Invoice Design (80 mm, 72 mm printable content, zero page margin, black on white,
+  dashed dividers): centred business header, Paid/Unpaid status, token, order and
+  invoice metadata, an Item / Qty / Rate / Total table with wrapping item names, Sub
+  Total and GRAND TOTAL, payment mode/received/change for paid sales (hidden when
+  unpaid), customer and order-taker details, complaint contact, and the fixed National
+  Tech Forge footer. Dates use 12-hour am/pm formats, reprints refresh only the printed
+  time, and the optional restaurant logo is printed above the header (also shown in the
+  receipt preview). Kitchen slips keep the `*** REPRINT ***` banner. With no printer
+  selected the text is shown as a preview and the job is logged; a printer failure never
+  loses a sale.
 - **Purchases, suppliers & stock** — supplier directory, stock purchases (linked
   products or free-text items) that raise stock in one transaction, purchase voids that
   reverse stock and supplier payables. Business expenses live in their own module.
@@ -121,7 +127,7 @@ copied to another computer (Send OTP → 6-digit code e-mailed to the owner → 
 | Backups | SQLite online backup API + `shutil` | Consistent live backups and restore |
 | Activation | Hardware fingerprint + Gmail SMTP (`smtplib`) | E-mailed OTP on copied installs |
 | Packaging | PyInstaller (onedir) + Inno Setup 6 | `.exe` folder, portable zip, installer |
-| Testing | pytest | 338 service, core and helper tests |
+| Testing | pytest | 339 service, core and helper tests |
 | Icons / demo tooling | Pillow (not required at runtime) | Brand icon and demo video frames |
 
 Runtime exports use ReportLab and OpenPyXL lazily, so the app starts even before those
@@ -349,26 +355,33 @@ expense or open the **Expenses** module. Three chart cards sit above recent sale
 - Transport auto-detection: thermal/receipt printers (XP-, Xprinter, Gprinter, POS-80,
   EPSON TM-, Star, Bixolon, Generic / Text, etc.) receive raw ESC/POS via the Windows
   spooler; office printers, Microsoft Print to PDF and OneNote are rendered through the
-  Windows GDI driver as a centred 80 mm/58 mm column with a fixed-width font, drawn
-  separators, bold headings/totals and automatic pagination. The **Printing method**
-  setting in Settings can force **Auto**, **Thermal (raw ESC/POS)** or **Windows printer
-  driver (graphics)**. Raw output selects the PC437 code page, default line spacing and
-  bold emphasis, and handles partial spooler writes cleanly.
-- Layout: long restaurant/supplier names wrap instead of truncating, detail fields align
-  to a 10-column value margin with wrapped continuations, item labels wrap with
-  right-aligned amounts, separators are drawn cleanly, and the test page shows the
-  printer, selected printing method and date at the configured width.
-- Customer receipt includes the restaurant logo (centred ESC/POS raster or GDI bitmap at
-  the top), restaurant name/address/phone, invoice, date, order type, customer, cashier,
-  items with quantity × rate, notes, subtotal, discount, delivery charge, tax, total,
-  payments, change, udhaar due and receipt footer. Kitchen slips never include the logo.
+  Windows GDI driver as a zero-margin 72 mm (80 mm paper) or 48 mm (58 mm paper)
+  content column with a fixed-width font, 12/13/15 px-equivalent body/strong/title
+  weights, dashed dividers and automatic pagination. The **Printing method** setting in
+  Settings can force **Auto**, **Thermal (raw ESC/POS)** or **Windows printer driver
+  (graphics)**. Raw output selects the PC437 code page, default line spacing and bold
+  emphasis, and handles partial spooler writes cleanly.
+- Layout: long restaurant/supplier names, addresses and item names wrap instead of
+  truncating; the item table keeps Qty, Rate and Total right aligned without wrapping,
+  and every line stays inside 48 columns (80 mm) or 32 columns (58 mm). The test page
+  shows the printer, selected printing method and date at the configured width.
+- Customer receipt layout: centred business name/address/phones and Paid/Unpaid status;
+  token and order type; Order ID/Date, Invoice#/User and Order Type; Order Detail table
+  (Item, Qty, Rate, Total) with item notes; Sub Total, optional Discount/Delivery
+  Charge/Tax and GRAND TOTAL; for paid orders Payment Mode, received amount, Change Due,
+  Paid At and Paid By (unpaid orders hide these payment fields); Customer Detail with
+  Walk-In default, Order-Taker and Printed time; complaint contact; and the fixed
+  National Tech Forge developer footer. The optional restaurant logo is printed above
+  the header. Reprints keep the original order and paid timestamps and update only the
+  printed time. Kitchen slips never include the logo and keep the `*** REPRINT ***`
+  banner.
 - Kitchen slip lists order number, type, table/customer, items and notes (prices are
   optional via the "Show prices on kitchen slips" setting). `PrintService.print_kitchen_slip`
   prints a slip for a saved open order (first print needs `pos.use`; reprints need
   `sales.view`); cancelled orders are rejected. The outcome is logged as
   `printed` / `preview` / `failed` in `print_jobs`.
 - No printer configured means preview-only. Every attempt is written to `print_jobs`;
-  failures are audited and never interrupt the sale. Reprints are clearly marked as
+  failures are audited and never interrupt the sale. Kitchen-slip reprints are marked as
   reprints, and printer errors are reported inline without a duplicated full stop.
 - Purchase vouchers and generated reports can also be printed; Settings has a
   **Print Test Page** button and a printer list refreshed from Windows.
@@ -506,10 +519,10 @@ One scrolling screen with a single **Save Settings** button:
   up to 5 MB). **Browse…** validates the image and shows a preview; **Save Settings**
   copies it into `%LOCALAPPDATA%\ForgePOS\branding\` so it keeps working even if the
   original file moves, and it replaces the `FP` badge in the header and prints on
-  customer receipts. **Remove** clears it after saving. Name, phone and address appear
-  in the header and on receipts.
-- **Receipt & Currency** — currency code and symbol, receipt footer, receipt width
-  (80 mm / 58 mm).
+  customer receipts. **Remove** clears it after saving. Name, phone (comma-separate two
+  numbers to print both) and address (line and city) appear in the header and on
+  receipts.
+- **Receipt & Currency** — currency code and symbol, receipt width (80 mm / 58 mm).
 - **Tax** — tax on/off and percent, rounded half-up on the discounted subtotal.
 - **Register Closing** — auto-close toggle, closing time (`HH:MM`), grace minutes.
 - **Printing** — printing method (Auto / thermal raw ESC/POS / Windows printer driver),
@@ -673,7 +686,7 @@ ForgePOS/
 │       └── pages/               # dashboard, pos, orders, sales, products, purchases,
 │                                # expenses, customers, udhaar, reports, register, users,
 │                                # settings
-└── tests/                       # pytest suite (18 files, 338 tests)
+└── tests/                       # pytest suite (18 files, 339 tests)
 ```
 
 ---
@@ -684,7 +697,7 @@ ForgePOS/
 python -m pytest -q
 ```
 
-Currently **338 tests** cover password hashing and policy, database migrations, auth
+Currently **339 tests** cover password hashing and policy, database migrations, auth
 and lockout, role permissions, settings validation, products/categories and stock
 movements (including made-to-order items), customers, register shifts and auto-close,
 order totals, split payments, credit sales and cancellation, printing formats and job
@@ -712,7 +725,7 @@ and kitchen-slip status helpers, and the security helpers.
 | 7 | Purchases, suppliers, stock | **Done** |
 | 8 | Udhaar, employee advances, dedicated Expenses module | **Done** |
 | 9 | Reports, backup, activation/licensing | **Done** |
-| 10 | QA, Windows installer, demo/training | **Done** — 338 tests, PyInstaller exe, Inno Setup installer, portable zip, demo video |
+| 10 | QA, Windows installer, demo/training | **Done** — 339 tests, PyInstaller exe, Inno Setup installer, portable zip, demo video |
 
 See [`docs/02_PROJECT_MVP.md`](docs/02_PROJECT_MVP.md) for the original MVP scope and
 [`docs/03_FEATURES_AND_WORKING_MODULES.md`](docs/03_FEATURES_AND_WORKING_MODULES.md) for

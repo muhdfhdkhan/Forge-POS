@@ -9,11 +9,16 @@ How printing works:
   page, bold headings/totals, feed and optional cut) and spools the bytes RAW
   through ``winspool.drv`` for thermal receipt printers (pywin32 is not
   required).
+* The customer receipt follows the 80 mm Thermal Invoice Design (58 mm compact
+  fallback): centred header, Paid/Unpaid status, dashed dividers, an
+  Item/Qty/Rate/Total table, payment details hidden for unpaid orders and the
+  fixed National Tech Forge footer.
 * Office printers, Microsoft Print to PDF and OneNote are rendered through the
-  Windows GDI driver (``gdi32``) as a clean centred 80 mm/58 mm column with a
-  fixed-width font, drawn separators, bold emphasis, logos and pagination.
-  ``detect_printer_transport`` picks raw or GDI from spooler printer details,
-  and the ``print_transport`` setting can force ``auto``, ``raw`` or ``gdi``.
+  Windows GDI driver (``gdi32``) as a zero-margin 72 mm/48 mm content column
+  with a fixed-width font, 12/13/15 px-equivalent weights, dashed separators,
+  logos and pagination. ``detect_printer_transport`` picks raw or GDI from
+  spooler printer details, and the ``print_transport`` setting can force
+  ``auto``, ``raw`` or ``gdi``.
 * When no printer name is configured the job is recorded as ``preview`` and
   the rendered text is returned for on-screen preview.
 * Every attempt is written to ``print_jobs``. Printer failures are recorded as
@@ -24,6 +29,7 @@ How printing works:
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -35,7 +41,7 @@ from forgepos.core.audit import AuditRepository
 from forgepos.core.branding import stored_logo_path
 from forgepos.core.database import Database
 from forgepos.core.errors import ForgeError
-from forgepos.core.money import format_money
+from forgepos.core.money import format_amount, format_money
 from forgepos.modules.auth.permissions import require_permission
 from forgepos.modules.orders import Order
 from forgepos.modules.orders.service import OrderService
@@ -426,10 +432,11 @@ def windows_gdi_print(
 ) -> None:
     """Print rendered text through the Windows GDI driver (office/PDF printers).
 
-    Receipts are laid out as a clean, centred 80 mm or 58 mm column using a
-    fixed-width font, drawn separators and bold headings/totals, and paginate
-    automatically. This works with regular Windows printers and virtual
-    printers such as Microsoft Print to PDF and OneNote.
+    Receipts are laid out as a zero-margin 72 mm (80 mm paper) or 48 mm (58 mm
+    paper) content column using a fixed-width font, body/strong/title weights,
+    dashed separators and bold emphasis, and paginate automatically. This
+    works with regular Windows printers and virtual printers such as Microsoft
+    Print to PDF and OneNote.
     """
     if os.name != "nt":
         raise ForgeError("Windows printing is only supported on Windows.")
@@ -580,17 +587,17 @@ def windows_gdi_print(
             if page_w <= 0 or page_h <= 0:
                 raise ForgeError(f"Printer '{name}' did not report a printable page size.")
             width_code = "58" if str(receipt_width).strip() == "58" else "80"
-            paper_mm = 58.0 if width_code == "58" else 80.0
             columns = 32 if width_code == "58" else 48
-            margin_x = int(round(dpi_x * 5.0 / 25.4))
-            margin_y = int(round(dpi_y * 5.0 / 25.4))
-            available_w = max(80, page_w - 2 * margin_x)
-            target_w = min(
-                int(round(dpi_x * max(20.0, paper_mm - 8.0) / 25.4)),
-                available_w,
+            # Page margin 0: 72 mm printable content on 80 mm paper (48 mm on 58 mm).
+            content_mm = 48.0 if width_code == "58" else 72.0
+            margin_x = 0
+            margin_y = 0
+            target_w = max(
+                1,
+                min(int(round(dpi_x * content_mm / 25.4)), page_w),
             )
-            x0 = margin_x + max(0, (available_w - target_w) // 2)
-            bottom = page_h - margin_y
+            x0 = max(0, (page_w - target_w) // 2)
+            bottom = page_h
 
             def make_font(height: int, bold: bool):
                 font = gdi32.CreateFontW(
@@ -623,13 +630,35 @@ def windows_gdi_print(
             gdi32.SelectObject(hdc, old)
             measured_w = int(sample_size.cx) or max(1, int(base_h * 0.6 * columns))
             font_h = max(6, min(int(round(base_h * target_w / measured_w)), base_h * 3))
-            font_normal = make_font(font_h, False)
-            font_bold = make_font(font_h, True)
-            old = gdi32.SelectObject(hdc, font_normal)
-            line_probe = wintypes.SIZE()
-            gdi32.GetTextExtentPoint32W(hdc, "Ag", 2, ctypes.byref(line_probe))
-            gdi32.SelectObject(hdc, old)
-            text_h = max(1, int(line_probe.cy))
+            # Receipt typography: body 12 px, strong 13 px, business title 15 px.
+            style_px = {
+                "normal": 12.0,
+                "bold": 12.0,
+                "strong": 13.0,
+                "title": 15.0,
+            }
+            style_fonts: dict[str, tuple[object, object]] = {}
+            for style_name, pixels in style_px.items():
+                height = max(6, int(round(font_h * pixels / 12.0)))
+                style_fonts[style_name] = (
+                    make_font(height, False),
+                    make_font(height, True),
+                )
+
+            def measure(font: object, text: str) -> tuple[int, int]:
+                previous = gdi32.SelectObject(hdc, font)
+                size = wintypes.SIZE()
+                gdi32.GetTextExtentPoint32W(
+                    hdc, text, len(text), ctypes.byref(size)
+                )
+                gdi32.SelectObject(hdc, previous)
+                return int(size.cx), int(size.cy)
+
+            style_heights: dict[str, int] = {}
+            for style_name, (normal_font, _bold_font) in style_fonts.items():
+                _width, height = measure(normal_font, "Ag")
+                style_heights[style_name] = max(1, height)
+            text_h = style_heights["normal"]
             line_step = max(text_h + 2, int(round(text_h * 1.22)))
 
             logo_data = None
@@ -640,17 +669,47 @@ def windows_gdi_print(
                     max(1, int(round(dpi_y * 28.0 / 25.4))),
                 )
 
-            emphasized_prefixes = (
-                "TOTAL",
-                "GRAND TOTAL",
-                "SUBTOTAL",
-                "KITCHEN SLIP",
-                "PURCHASE VOUCHER",
-                "PROFIT & LOSS",
-                "NET PROFIT",
-                "*** REPRINT ***",
-                "PAYMENT",
-            )
+            def start_new_page() -> int:
+                if gdi32.EndPage(hdc) <= 0:
+                    raise ForgeError(
+                        f"Could not finish the page on '{name}' "
+                        f"(Windows error {ctypes.get_last_error()})."
+                    )
+                if gdi32.StartPage(hdc) <= 0:
+                    raise ForgeError(
+                        f"Could not start a new page on '{name}' "
+                        f"(Windows error {ctypes.get_last_error()})."
+                    )
+                return margin_y
+
+            def choose_font(style: str, text: str) -> tuple[object, int]:
+                if style == "title":
+                    candidates = [
+                        ("title", True),
+                        ("strong", True),
+                        ("bold", True),
+                        ("bold", False),
+                    ]
+                elif style == "strong":
+                    candidates = [
+                        ("strong", True),
+                        ("bold", True),
+                        ("bold", False),
+                    ]
+                elif style == "bold":
+                    candidates = [("bold", True), ("bold", False)]
+                else:
+                    candidates = [("bold", False)]
+                chosen = style_fonts[candidates[-1][0]][1 if candidates[-1][1] else 0]
+                chosen_height = style_heights[candidates[-1][0]]
+                for style_name, bold in candidates:
+                    font = style_fonts[style_name][1 if bold else 0]
+                    width, height = measure(font, text)
+                    if width <= target_w:
+                        return font, max(line_step, height + 2)
+                    chosen = font
+                    chosen_height = max(line_step, height + 2)
+                return chosen, chosen_height
 
             gdi32.SetBkMode(hdc, 1)  # TRANSPARENT
             gdi32.SetTextColor(hdc, 0x000000)
@@ -679,13 +738,7 @@ def windows_gdi_print(
                     if logo_data is not None:
                         lw, lh, pixels = logo_data
                         if y + lh > bottom:
-                            gdi32.EndPage(hdc)
-                            if gdi32.StartPage(hdc) <= 0:
-                                raise ForgeError(
-                                    f"Could not start a page on '{name}' "
-                                    f"(Windows error {ctypes.get_last_error()})."
-                                )
-                            y = margin_y
+                            y = start_new_page()
                         bmi = BITMAPINFO()
                         bmi.bmiHeader.biSize = ctypes.sizeof(BITMAPINFOHEADER)
                         bmi.bmiHeader.biWidth = lw
@@ -714,50 +767,65 @@ def windows_gdi_print(
                     first_content = False
                     for raw_line in lines:
                         stripped = raw_line.strip()
-                        if y + line_step > bottom:
-                            gdi32.EndPage(hdc)
-                            if gdi32.StartPage(hdc) <= 0:
-                                raise ForgeError(
-                                    f"Could not start a new page on '{name}' "
-                                    f"(Windows error {ctypes.get_last_error()})."
-                                )
-                            y = margin_y
                         is_separator = (
                             bool(stripped)
                             and len(stripped) >= 3
                             and set(stripped) <= {"-", "="}
                         )
+                        if not stripped:
+                            if y + line_step > bottom:
+                                y = start_new_page()
+                            y += line_step
+                            continue
                         if is_separator:
+                            if y + line_step > bottom:
+                                y = start_new_page()
                             is_heavy = "=" in stripped
                             pen_width = max(
                                 1,
-                                int(round(dpi_y * (0.35 if is_heavy else 0.18) / 25.4)),
+                                int(
+                                    round(
+                                        dpi_y
+                                        * (0.35 if is_heavy else 0.16)
+                                        / 25.4
+                                    )
+                                ),
                             )
                             pen = gdi32.CreatePen(0, pen_width, 0x000000)
                             old_pen = gdi32.SelectObject(hdc, pen)
                             line_y = y + text_h // 2
-                            gdi32.MoveToEx(hdc, x0, line_y, None)
-                            gdi32.LineTo(hdc, x0 + target_w, line_y)
+                            if is_heavy:
+                                gdi32.MoveToEx(hdc, x0, line_y, None)
+                                gdi32.LineTo(hdc, x0 + target_w, line_y)
+                            else:
+                                dash = max(
+                                    1, int(round(dpi_x * 1.2 / 25.4))
+                                )
+                                gap = max(1, int(round(dpi_x * 0.8 / 25.4)))
+                                cursor = x0
+                                while cursor < x0 + target_w:
+                                    end = min(x0 + target_w, cursor + dash)
+                                    gdi32.MoveToEx(hdc, cursor, line_y, None)
+                                    gdi32.LineTo(hdc, end, line_y)
+                                    cursor = end + gap
                             gdi32.SelectObject(hdc, old_pen)
                             gdi32.DeleteObject(pen)
-                        elif stripped:
-                            is_bold = False
-                            if not first_content:
-                                is_bold = True
-                                first_content = True
-                            else:
-                                upper = stripped.upper()
-                                is_bold = any(
-                                    upper.startswith(prefix)
-                                    for prefix in emphasized_prefixes
-                                )
-                            font = font_bold if is_bold else font_normal
-                            old_font = gdi32.SelectObject(hdc, font)
-                            gdi32.TextOutW(
-                                hdc, x0, y, raw_line.rstrip(), len(raw_line.rstrip())
-                            )
-                            gdi32.SelectObject(hdc, old_font)
-                        y += line_step
+                            y += line_step
+                            continue
+                        style = _gdi_line_style(
+                            stripped, first_content=not first_content
+                        )
+                        first_content = True
+                        draw_text = raw_line.rstrip()
+                        font, row_height = choose_font(style, draw_text)
+                        if y + row_height > bottom:
+                            y = start_new_page()
+                        old_font = gdi32.SelectObject(hdc, font)
+                        gdi32.TextOutW(
+                            hdc, x0, y, draw_text, len(draw_text)
+                        )
+                        gdi32.SelectObject(hdc, old_font)
+                        y += row_height
                     if not gdi32.EndPage(hdc):
                         raise ForgeError(
                             f"Could not finish the page on '{name}' "
@@ -858,10 +926,23 @@ def build_logo_raster(
         return b""
 
 
+_EMPHASIS_EXACT: frozenset[str] = frozenset({"PAID", "UNPAID"})
+_STRONG_PREFIXES: tuple[str, ...] = (
+    "TOKEN#",
+    "GRAND TOTAL",
+    "PAYMENT MODE",
+    "PAYMENT",
+    "CHANGE DUE",
+)
 _EMPHASIS_PREFIXES: tuple[str, ...] = (
     "TOTAL",
-    "GRAND TOTAL",
+    "SUB TOTAL",
     "SUBTOTAL",
+    "ORDER DETAIL",
+    "CUSTOMER DETAIL",
+    "FOR ANY COMPLAINT",
+    "PLEASE CONTACT US",
+    "SOFTWARE DEVELOPED",
     "KITCHEN SLIP",
     "PURCHASE VOUCHER",
     "PROFIT & LOSS",
@@ -877,7 +958,27 @@ def _escpos_line_is_bold(stripped: str, *, first_content: bool) -> bool:
     if first_content:
         return True
     upper = stripped.upper()
+    if upper in _EMPHASIS_EXACT:
+        return True
+    if any(upper.startswith(prefix) for prefix in _STRONG_PREFIXES):
+        return True
     return any(upper.startswith(prefix) for prefix in _EMPHASIS_PREFIXES)
+
+
+def _gdi_line_style(stripped: str, *, first_content: bool) -> str:
+    """Return ``title``, ``strong``, ``bold`` or ``normal`` for GDI text."""
+    if not stripped:
+        return "normal"
+    if first_content:
+        return "title"
+    upper = stripped.upper()
+    if upper in _EMPHASIS_EXACT or any(
+        upper.startswith(prefix) for prefix in _STRONG_PREFIXES
+    ):
+        return "strong"
+    if _escpos_line_is_bold(stripped, first_content=False):
+        return "bold"
+    return "normal"
 
 
 def build_escpos(text: str, *, cut: bool = True, logo: bytes = b"") -> bytes:
@@ -1008,110 +1109,304 @@ def _money(paisa: int, symbol: str) -> str:
 # ---------------------------------------------------------------------------
 # Templates
 # ---------------------------------------------------------------------------
-def format_receipt(
-    order: Order, settings: dict[str, str], symbol: str, *, is_reprint: bool = False
-) -> str:
-    """Render the customer receipt for a completed sale."""
-    width = columns_for(settings)
-    thin = "-" * width
-    thick = "=" * width
-    name = (settings.get("restaurant_name") or "ForgePOS Restaurant").strip()
-    address = (settings.get("restaurant_address") or "").strip()
-    phone = (settings.get("restaurant_phone") or "").strip()
-    footer = (settings.get("receipt_footer") or "").strip()
+RECEIPT_FOOTER_LINES: tuple[str, ...] = (
+    "Software Developed by National Tech Forge",
+    "Visit us on",
+    "https://nationaltechforge.netlify.app/",
+)
 
-    out: list[str] = [thick]
-    out.extend(_center(part, width) for part in _wrap(name, width))
-    if address:
-        out.extend(_center(part, width) for part in _wrap(address, width))
-    if phone:
-        out.extend(_center(part, width) for part in _wrap(f"Tel: {phone}", width))
-    out.append(thick)
-    if is_reprint:
-        out.append(_center("*** REPRINT ***", width))
-        out.append(thin)
-    out.extend(_detail_line("Invoice", order.invoice_no or order.display_ref, width))
-    out.extend(_detail_line("Order", order.order_no or "-", width))
-    out.extend(_detail_line("Date", order.completed_at or order.created_at, width))
-    out.extend(_detail_line("Type", order.order_type_label, width))
-    if order.table_name:
-        out.extend(_detail_line("Table", order.table_name, width))
-    out.extend(_detail_line("Customer", order.customer_display, width))
-    if order.customer_phone:
-        out.extend(_detail_line("Phone", order.customer_phone, width))
-    if order.delivery_address:
-        out.extend(_detail_line("Address", order.delivery_address, width))
-    out.extend(_detail_line("Cashier", order.cashier_name or "-", width))
-    out.append(thin)
 
-    for item in order.items:
-        out.extend(
-            _item_line(
-                f"{item.quantity} x {item.product_name}",
-                _money(item.line_total_paisa, symbol),
-                width,
+def _parse_receipt_datetime(value: object) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def _format_receipt_datetime(value: object, *, with_seconds: bool = False) -> str:
+    """Format stored timestamps as the receipt's 12-hour local display."""
+    moment = _parse_receipt_datetime(value)
+    if moment is None:
+        return str(value or "").strip() or "-"
+    am_pm = "am" if moment.hour < 12 else "pm"
+    if with_seconds:
+        return f"{moment.strftime('%d-%m-%Y %I:%M:%S')} {am_pm}"
+    return f"{moment.strftime('%d/%m/%y %I:%M')} {am_pm}"
+
+
+def _receipt_currency_unit(symbol: str) -> str:
+    unit = " ".join(str(symbol or "Rs").split()).rstrip(".")
+    return unit or "Rs"
+
+
+def _receipt_amount(paisa: int, symbol: str) -> str:
+    return f"{format_amount(int(paisa))} {_receipt_currency_unit(symbol)}"
+
+
+def _receipt_is_paid(order: Order) -> bool:
+    """True only once a completed sale has recorded payment and nothing due."""
+    return (
+        str(getattr(order, "status", "")) == "completed"
+        and bool(getattr(order, "payments", ()))
+        and int(getattr(order, "due_paisa", 0)) == 0
+    )
+
+
+def _two_cols(left: object, right: object, width: int) -> list[str]:
+    """Left and right text on one line, falling back to wrapped lines."""
+    left_text = " ".join(str(left or "").split())
+    right_text = " ".join(str(right or "").split())
+    if not right_text:
+        return _wrap(left_text, width) if left_text else [""]
+    if not left_text:
+        return [part.rjust(width) for part in _wrap(right_text, width)]
+    if len(left_text) + 1 + len(right_text) <= width:
+        return [
+            left_text
+            + " " * (width - len(left_text) - len(right_text))
+            + right_text
+        ]
+    lines = _wrap(left_text, width)
+    lines.extend(part.rjust(width) for part in _wrap(right_text, width))
+    return lines
+
+
+def _prefixed_line(prefix: str, value: object, width: int) -> list[str]:
+    """``prefix + value`` with hanging indentation when the value wraps."""
+    prefix = str(prefix)
+    text = " ".join(str(value or "").split()) or "-"
+    if len(prefix) + len(text) <= width:
+        return [prefix + text]
+    if len(prefix) >= width:
+        return _wrap(prefix + text, width)
+    available = max(1, width - len(prefix))
+    parts = _wrap(text, available)
+    return [prefix + parts[0]] + [
+        " " * len(prefix) + part for part in parts[1:]
+    ]
+
+
+def _centered(text: object, width: int) -> list[str]:
+    return [_center(part, width) for part in _wrap(str(text or ""), width)]
+
+
+def _wrap_url(url: str, width: int) -> list[str]:
+    text = str(url or "").strip()
+    if len(text) <= width:
+        return [text]
+    scheme, separator, rest = text.partition("://")
+    if (
+        separator
+        and len(scheme) + len(separator) <= width
+        and len(rest) <= width
+    ):
+        return [scheme + separator, rest]
+    return _wrap(text, width)
+
+
+def _receipt_item_lines(items: tuple[object, ...] | list[object], width: int) -> list[str]:
+    """Item table with a wrapping item column and fixed numeric columns."""
+    prepared: list[tuple[str, str, str, str, str]] = []
+    for item in items:
+        name = " ".join(str(getattr(item, "product_name", "") or "").split()) or "-"
+        note = " ".join(str(getattr(item, "notes", "") or "").split())
+        prepared.append(
+            (
+                name,
+                note,
+                str(int(getattr(item, "quantity", 0))),
+                format_amount(int(getattr(item, "unit_price_paisa", 0))),
+                format_amount(int(getattr(item, "line_total_paisa", 0))),
             )
         )
-        if item.quantity > 1:
-            out.extend(
-                _indented(
-                    f"@ {_money(item.unit_price_paisa, symbol)} each", "    ", width
-                )
-            )
-        if item.notes:
-            out.extend(_indented(f"- {item.notes}", "    ", width))
-    out.append(thin)
+    qty_w = max([len("Qty")] + [len(row[2]) for row in prepared])
+    rate_w = max([len("Rate")] + [len(row[3]) for row in prepared])
+    total_w = max([len("Total")] + [len(row[4]) for row in prepared])
+    item_w = width - qty_w - rate_w - total_w - 3
+    if item_w < 4:
+        item_w = 4
+    lines = [
+        f"{'Item':<{item_w}} {'Qty':>{qty_w}} {'Rate':>{rate_w}} {'Total':>{total_w}}"
+    ]
+    for name, note, qty, rate, total in prepared:
+        name_parts = _wrap(name, item_w)
+        lines.append(
+            f"{name_parts[0].ljust(item_w)} {qty:>{qty_w}} {rate:>{rate_w}} {total:>{total_w}}"
+        )
+        for part in name_parts[1:]:
+            lines.append(part[:item_w].ljust(item_w))
+        if note:
+            note_width = max(1, item_w - 2)
+            for part in _wrap(f"- {note}", note_width):
+                lines.append(("  " + part)[:item_w].ljust(item_w))
+    return lines
 
-    out.extend(_item_line("Subtotal", _money(order.subtotal_paisa, symbol), width))
+
+def format_receipt(
+    order: Order,
+    settings: dict[str, str],
+    symbol: str,
+    *,
+    is_reprint: bool = False,
+    printed_at: datetime | str | None = None,
+) -> str:
+    """Render the 80 mm thermal customer invoice for a sale or open order.
+
+    The layout follows the Thermal Invoice Design: centred business header,
+    status/token, order metadata, item table, totals, payment block (hidden
+    for unpaid orders), customer block, complaint contact and the fixed
+    National Tech Forge footer. A reprint keeps the original order and paid
+    timestamps and only refreshes the printed timestamp.
+    """
+    del is_reprint  # reprints are distinguished by the refreshed Printed time
+    width = columns_for(settings)
+    divider = "-" * width
+    name = " ".join((settings.get("restaurant_name") or "ForgePOS Restaurant").split())
+    address = " ".join((settings.get("restaurant_address") or "").split())
+    raw_phone = " ".join((settings.get("restaurant_phone") or "").split())
+    phones = [
+        part.strip() for part in re.split(r"[,;/|]+", raw_phone) if part.strip()
+    ]
+    phone_line = ", ".join(phones)
+    complaint_phone = phones[0] if phones else ""
+
+    paid = _receipt_is_paid(order)
+    status = "Paid" if paid else "Unpaid"
+    order_type = str(order.order_type_label or "").strip() or "-"
+    order_no = str(order.order_no or "").strip() or f"ORD-{order.id:05d}"
+    invoice_no = str(order.invoice_no or "").strip() or "-"
+    user = str(order.cashier_name or "").strip() or "-"
+    token = str(order.id)
+    customer = " ".join(str(order.customer_name or "").split())
+    if not customer or customer.lower() == "walk-in customer":
+        customer = "Walk-In"
+    created_at = _format_receipt_datetime(order.created_at)
+    printed_moment = printed_at if printed_at is not None else datetime.now()
+    printed = _format_receipt_datetime(printed_moment)
+    if order.payments:
+        paid_time = order.payments[-1].created_at or order.completed_at or ""
+    else:
+        paid_time = order.completed_at or ""
+    paid_at = _format_receipt_datetime(paid_time, with_seconds=True)
+
+    out: list[str] = []
+    # ---- centred business header -----------------------------------------
+    out.extend(_centered(name, width))
+    if address:
+        out.extend(_centered(address, width))
+    if phone_line:
+        out.extend(_centered(phone_line, width))
+    out.append(_center(status, width))
+    out.extend(_two_cols(f"Token# {token}", order_type, width))
+    out.append(divider)
+
+    # ---- order metadata ---------------------------------------------------
+    out.extend(
+        _two_cols(f"Order ID {order_no}", f"Date: {created_at}", width)
+    )
+    out.extend(
+        _two_cols(f"Invoice#: {invoice_no}", f"User: {user}", width)
+    )
+    out.extend(_prefixed_line("Order Type: ", order_type, width))
+    out.append(divider)
+
+    # ---- items ------------------------------------------------------------
+    out.append(_center("Order Detail", width))
+    out.extend(_receipt_item_lines(order.items, width))
+    out.append(divider)
+
+    # ---- totals and payment ----------------------------------------------
+    out.extend(
+        _item_line("Sub Total", _receipt_amount(order.subtotal_paisa, symbol), width)
+    )
     if order.discount_paisa:
         out.extend(
-            _item_line("Discount", "-" + _money(order.discount_paisa, symbol), width)
+            _item_line(
+                "Discount", _receipt_amount(-order.discount_paisa, symbol), width
+            )
         )
     if order.delivery_charge_paisa:
         out.extend(
             _item_line(
-                "Delivery Charge", _money(order.delivery_charge_paisa, symbol), width
+                "Delivery Charge",
+                _receipt_amount(order.delivery_charge_paisa, symbol),
+                width,
             )
         )
     if order.tax_paisa:
-        out.extend(_item_line("Tax", _money(order.tax_paisa, symbol), width))
-    out.extend(_item_line("TOTAL", _money(order.total_paisa, symbol), width))
-
-    if order.payments:
-        out.append(thin)
-        out.append("PAYMENT")
-        for payment in order.payments:
-            out.extend(
-                _item_line(
-                    payment.method_label, _money(payment.amount_paisa, symbol), width
-                )
-            )
-            if payment.reference:
-                out.extend(_indented(f"Ref: {payment.reference}", "    ", width))
-            if payment.method == "cash" and payment.received_paisa is not None:
-                out.extend(
-                    _item_line(
-                        "  Cash received",
-                        _money(payment.received_paisa, symbol),
-                        width,
-                    )
-                )
-                out.extend(
-                    _item_line("  Change", _money(payment.change_paisa, symbol), width)
-                )
-    if order.due_paisa:
-        out.append(thin)
-        out.extend(
-            _item_line("Credit (Udhaar) due", _money(order.due_paisa, symbol), width)
+        out.extend(_item_line("Tax", _receipt_amount(order.tax_paisa, symbol), width))
+    out.extend(
+        _item_line(
+            "GRAND TOTAL", _receipt_amount(order.total_paisa, symbol), width
         )
-    if order.notes:
-        out.append(thin)
-        for part in _wrap(f"Note: {order.notes}", width):
-            out.append(part)
-    if footer:
-        out.append(thick)
-        out.extend(_center(part, width) for part in _wrap(footer, width))
-    out.append(thick)
+    )
+    if paid:
+        methods: list[str] = []
+        for payment in order.payments:
+            label = payment.method_label
+            if label not in methods:
+                methods.append(label)
+        mode = " + ".join(methods) or "-"
+        received = sum(
+            int(payment.received_paisa)
+            if payment.received_paisa is not None
+            else int(payment.amount_paisa)
+            for payment in order.payments
+        )
+        change = received - int(order.total_paisa)
+        out.extend(
+            _item_line(
+                f"Payment Mode : {mode}",
+                _receipt_amount(received, symbol),
+                width,
+            )
+        )
+        out.extend(
+            _item_line("Change Due", _receipt_amount(change, symbol), width)
+        )
+        out.extend(_prefixed_line("Paid At: ", f"[{paid_at}]", width))
+        out.extend(_prefixed_line("Paid By: ", user, width))
+    out.append(divider)
+
+    # ---- customer / order taker ------------------------------------------
+    out.append(_center("Customer Detail", width))
+    out.extend(_wrap(customer, width))
+    out.extend(
+        _two_cols(
+            f"Order-Taker: {user}", f"Printed: {printed}", width
+        )
+    )
+    out.append(divider)
+
+    # ---- complaint contact ------------------------------------------------
+    out.extend(_centered("For any Complaint & Suggestions", width))
+    contact = (
+        f"Please Contact us @ {complaint_phone}"
+        if complaint_phone
+        else "Please Contact us"
+    )
+    out.extend(_centered(contact, width))
+    out.append(divider)
+
+    # ---- fixed developer footer ------------------------------------------
+    for footer_line in RECEIPT_FOOTER_LINES:
+        parts = (
+            _wrap_url(footer_line, width)
+            if footer_line.startswith("http")
+            else _wrap(footer_line, width)
+        )
+        out.extend(_center(part, width) for part in parts)
     return "\n".join(out).rstrip() + "\n"
 
 

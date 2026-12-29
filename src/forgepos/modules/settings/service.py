@@ -21,7 +21,6 @@ DEFAULTS: dict[str, str] = {
     "currency_symbol": "Rs.",
     "tax_enabled": "0",
     "tax_percent": "0",
-    "receipt_footer": "Thank you for dining with us!",
     "receipt_width": "80",
     "backup_location": "",
     "auto_close_enabled": "0",

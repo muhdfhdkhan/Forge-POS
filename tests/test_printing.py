@@ -144,14 +144,15 @@ def actor_with(shop: Shop, *permissions: str) -> SimpleNamespace:
 
 
 # ------------------------------------------------------------------- templates
-def test_receipt_80mm_contains_sale_restaurant_and_payment_details(shop: Shop) -> None:
+def test_receipt_80mm_follows_thermal_invoice_design(shop: Shop) -> None:
+    from datetime import datetime
+
     shop.settings.update(
         shop.admin,
         {
             "restaurant_name": "Forge Grill",
             "restaurant_address": "12 Mall Road, Lahore",
-            "restaurant_phone": "0300-1234567",
-            "receipt_footer": "Thank you for dining with us!",
+            "restaurant_phone": "0300-1234567, 042-35789000",
         },
     )
     sale = shop.sale(
@@ -159,38 +160,76 @@ def test_receipt_80mm_contains_sale_restaurant_and_payment_details(shop: Shop) -
         PaymentInput("cash", 110000, received_paisa=200000),
     )
     settings = shop.settings.get_all()
-    text = format_receipt(sale, settings, "Rs.")
+    text = format_receipt(
+        sale, settings, "Rs.", printed_at=datetime(2026, 12, 29, 11, 5, 0)
+    )
 
     assert columns_for(settings) == 48
     assert all(len(line) <= 48 for line in text.splitlines())
     for expected in (
         "Forge Grill",
         "12 Mall Road, Lahore",
-        "Tel: 0300-1234567",
-        "Invoice:  INV-00001",
-        "Order:    ORD-00001",
-        "Type:     Takeaway",
-        "Customer: Walk-in Customer",
-        "Cashier:  Administrator",
-        "2 x Zinger Burger",
-        "@ Rs. 500.00 each",
+        "0300-1234567, 042-35789000",
+        "Token# 1",
+        "Order ID ORD-00001",
+        "Invoice#: INV-00001",
+        "User: Administrator",
+        "Order Type: Takeaway",
+        "Order Detail",
+        "Item",
+        "Qty",
+        "Rate",
+        "Total",
+        "Zinger Burger",
+        "Cola 500ml",
         "- extra spicy",
-        "1 x Cola 500ml",
-        "Subtotal",
-        "TOTAL",
-        "Rs. 1,100.00",
-        "Cash received",
-        "Rs. 2,000.00",
-        "Change",
-        "Rs. 900.00",
-        "Thank you for dining with us!",
+        "Sub Total",
+        "GRAND TOTAL",
+        "1,100.00 Rs",
+        "Payment Mode : Cash",
+        "2,000.00 Rs",
+        "Change Due",
+        "900.00 Rs",
+        "Paid By: Administrator",
+        "Customer Detail",
+        "Walk-In",
+        "Order-Taker: Administrator",
+        "Printed: 29/12/26 11:05 am",
+        "For any Complaint & Suggestions",
+        "Please Contact us @ 0300-1234567",
+        "Software Developed by National Tech Forge",
+        "Visit us on",
+        "https://nationaltechforge.netlify.app/",
     ):
         assert expected in text, expected
-    # Items and totals are right aligned to the 48-column paper width.
-    assert "Rs. 1,100.00" in text
-    for line in text.splitlines():
-        if "2 x Zinger Burger" in line or line.startswith("TOTAL") or line.startswith("Subtotal"):
-            assert len(line) == 48, line
+    assert any(line.strip() == "Paid" for line in text.splitlines())
+    assert any(
+        line.startswith("Token# 1") and line.rstrip().endswith("Takeaway")
+        for line in text.splitlines()
+    )
+    assert any(
+        line.startswith("Order ID ORD-00001") and "Date: " in line
+        for line in text.splitlines()
+    )
+    assert any(
+        line.startswith("Invoice#: INV-00001") and "User: Administrator" in line
+        for line in text.splitlines()
+    )
+    assert any(line.startswith("Paid At: [") and line.endswith("]") for line in text.splitlines())
+    assert "Thank you for dining with us!" not in text
+
+    # The item table keeps the numeric columns right aligned to 48 columns.
+    lines = text.splitlines()
+    header = next(
+        line
+        for line in lines
+        if line.startswith("Item") and "Qty" in line and "Rate" in line and "Total" in line
+    )
+    assert len(header) == 48 and header.endswith("Total")
+    burger = next(line for line in lines if line.startswith("Zinger Burger"))
+    assert len(burger) == 48
+    assert burger.endswith("1,000.00")
+    assert " 2 " in burger and "500.00" in burger
 
 
 def test_receipt_58mm_uses_32_columns_and_wraps_everything(shop: Shop) -> None:
@@ -201,7 +240,6 @@ def test_receipt_58mm_uses_32_columns_and_wraps_everything(shop: Shop) -> None:
             "restaurant_name": long_name,
             "restaurant_address": "Shop 5, Main Boulevard Extension, Gulberg, Lahore",
             "restaurant_phone": "0300-1234567",
-            "receipt_footer": "Thank you for dining with us! Please come again soon.",
             "receipt_width": "58",
         },
     )
@@ -222,13 +260,15 @@ def test_receipt_58mm_uses_32_columns_and_wraps_everything(shop: Shop) -> None:
     assert all(len(line) <= 32 for line in text.splitlines()), [
         line for line in text.splitlines() if len(line) > 32
     ]
-    assert "The Very Long Restaurant Name" in text
-    assert "Family Feast" in text and "Wings" in text
-    assert "Rs. 1,250.50" in text
+    flat = " ".join(line.strip() for line in text.splitlines() if line.strip())
+    assert long_name in flat
+    assert "Family" in text and "Feast" in text and "Wings" in text
+    assert "1,250.50 Rs" in text
+    assert "https://" in text and "nationaltechforge.netlify.app/" in text
     assert "***" not in text  # not a reprint
 
 
-def test_credit_sale_receipt_shows_due_amount(shop: Shop) -> None:
+def test_credit_sale_receipt_is_unpaid_and_hides_payment_fields(shop: Shop) -> None:
     customer = shop.customers.create_customer(shop.admin, name="Ali Raza", phone="0300-1112222")
     order = shop.orders.save_order(
         shop.admin,
@@ -239,11 +279,46 @@ def test_credit_sale_receipt_shows_due_amount(shop: Shop) -> None:
     sale = shop.orders.checkout(shop.admin, order.id, [PaymentInput("credit", order.total_paisa)])
     text = format_receipt(sale, shop.settings.get_all(), "Rs.")
 
-    assert "Customer: Ali Raza" in text
-    assert "Credit (Udhaar)" in text
-    assert "Credit (Udhaar) due" in text
-    assert "Rs. 500.00" in text
+    assert any(line.strip() == "Unpaid" for line in text.splitlines())
+    assert any(line.strip() == "Ali Raza" for line in text.splitlines())
+    assert "GRAND TOTAL" in text and "500.00 Rs" in text
+    for hidden in ("Payment Mode", "Change Due", "Paid At", "Paid By"):
+        assert hidden not in text, hidden
+    assert "Credit (Udhaar)" not in text
     assert all(len(line) <= 48 for line in text.splitlines())
+
+
+def test_receipt_formats_dates_and_keeps_original_times_on_reprint(shop: Shop) -> None:
+    from dataclasses import replace
+    from datetime import datetime
+
+    sale = shop.sale([CartItemInput(shop.burger.id, 1)], PaymentInput("cash", 50000))
+    sale = replace(
+        sale,
+        created_at="2026-01-05 09:07:08",
+        completed_at="2026-01-05 09:08:09",
+        payments=tuple(
+            replace(payment, created_at="2026-01-05 09:08:09")
+            for payment in sale.payments
+        ),
+    )
+    settings = shop.settings.get_all()
+    first = format_receipt(
+        sale, settings, "Rs.", printed_at=datetime(2026, 1, 6, 13, 5, 9)
+    )
+    reprint = format_receipt(
+        sale,
+        settings,
+        "Rs.",
+        is_reprint=True,
+        printed_at=datetime(2026, 1, 7, 18, 30, 0),
+    )
+    for text in (first, reprint):
+        assert "Date: 05/01/26 09:07 am" in text
+        assert "Paid At: [05-01-2026 09:08:09 am]" in text
+    assert "Printed: 06/01/26 01:05 pm" in first
+    assert "Printed: 07/01/26 06:30 pm" in reprint
+    assert "06/01/26 01:05 pm" not in reprint
 
 
 def test_kitchen_slip_hides_prices_unless_the_setting_is_enabled(shop: Shop) -> None:
@@ -309,12 +384,12 @@ def test_kitchen_slip_wraps_on_58mm_paper(shop: Shop) -> None:
     assert "ketchup" in text
 
 
-def test_reprint_banner_is_printed_on_both_documents(shop: Shop) -> None:
+def test_reprint_banner_is_printed_on_kitchen_slip_only(shop: Shop) -> None:
     sale = shop.sale()
     settings = shop.settings.get_all()
     assert "*** REPRINT ***" not in format_receipt(sale, settings, "Rs.")
     assert "*** REPRINT ***" not in format_kitchen_slip(sale, settings, "Rs.")
-    assert "*** REPRINT ***" in format_receipt(sale, settings, "Rs.", is_reprint=True)
+    assert "*** REPRINT ***" not in format_receipt(sale, settings, "Rs.", is_reprint=True)
     assert "*** REPRINT ***" in format_kitchen_slip(sale, settings, "Rs.", is_reprint=True)
 
 
@@ -389,9 +464,10 @@ def test_receipt_wraps_long_restaurant_names_instead_of_truncating(shop: Shop) -
     text = format_receipt(sale, shop.settings.get_all(), "Rs.")
 
     assert all(len(line) <= 32 for line in text.splitlines())
-    header = text.split("=" * 32, 2)[1]
-    assert " ".join(header.split()) == long_name
-    assert "Type:     Takeaway" in text  # detail columns stay aligned
+    flat = " ".join(line.strip() for line in text.splitlines() if line.strip())
+    assert long_name in flat
+    assert "Order Type: Takeaway" in text
+    assert all(line.strip() != "Takeaway" for line in text.splitlines())
 
 
 def test_voucher_wraps_long_supplier_names_and_uses_dash_when_blank(shop: Shop) -> None:
@@ -684,7 +760,8 @@ def test_reprint_requires_sales_view_and_records_reprint_flag(shop: Shop) -> Non
     reprint = shop.printing.print_order(actor_with(shop, "sales.view"), sale.id, mode="both", is_reprint=True)
     assert all(job.is_reprint for job in reprint.jobs)
     assert all("Reprint" in job.title for job in reprint.jobs)
-    assert all("*** REPRINT ***" in job.text for job in reprint.jobs)
+    assert "*** REPRINT ***" not in reprint.jobs[0].text
+    assert "*** REPRINT ***" in reprint.jobs[1].text
 
     history = shop.printing.list_jobs(order_id=sale.id)
     assert [job.is_reprint for job in history] == [True, True, False]

@@ -251,16 +251,26 @@ Rules:
 ## 7. Printing
 
 ### Customer receipt
-- Restaurant logo/name/address/phone
-- Invoice number
-- Date/time
-- Cashier
-- Order type and table/delivery label
-- Customer if applicable
-- Item / quantity / rate / amount
-- Subtotal, discount, delivery, tax, total
-- Payment split and balance
-- Footer and National Tech Forge attribution, configurable
+- Thermal Invoice Design (80 mm roll, auto height, 72 mm printable width, zero page
+  margin, black on white only, dashed 1 px dividers; 58 mm fallback uses 32 columns)
+- Centred business name, address line/city and one or two phone numbers (comma-separated
+  phone setting), followed by `Paid` or `Unpaid` status; `Paid` is printed only once a
+  completed sale has recorded payment and nothing is due
+- `Token# {token}` left with order type right; Order ID, `dd/mm/yy hh:mm am/pm` date,
+  Invoice#, User and Order Type rows
+- Centred **Order Detail** table: Item (wraps), Qty (right, no wrap), Rate (right, no
+  wrap, thousands separator), Total (right, no wrap, thousands separator); item notes
+  appear as wrapped lines under the item name
+- `Sub Total`, optional Discount / Delivery Charge / Tax rows, `GRAND TOTAL`; for paid
+  orders `Payment Mode : {mode}` with received amount, `Change Due`, `Paid At` in
+  `dd-mm-yyyy hh:mm:ss am/pm` and `Paid By`. Unpaid orders hide Payment Mode, Change
+  Due, Paid At and Paid By
+- Centred **Customer Detail** with default `Walk-In`, `Order-Taker` and `Printed` time;
+  reprints keep original order and paid times and refresh only the printed time
+- Centred complaint heading and contact phone (first configured restaurant phone)
+- Fixed footer: `Software Developed by National Tech Forge`, `Visit us on`,
+  `https://nationaltechforge.netlify.app/`
+- Optional restaurant logo above the header (ESC/POS raster or GDI bitmap)
 
 ### Kitchen token
 - Large token number
@@ -275,7 +285,8 @@ Rules:
 Buttons: Customer Receipt, Kitchen Token, Both, Print Later, Cancel.
 - Print failures must not roll back completed sale.
 - Store print job status, printer and attempt time.
-- Reprint should be labelled as reprint.
+- Kitchen-slip reprints are labelled `*** REPRINT ***`; customer reprints keep the
+  original order and paid times and refresh the `Printed` timestamp.
 - Kitchen reprint and customer reprint permissions can differ.
 - As built, a saved open/dine-in order can be sent to the kitchen before payment via
   `PrintService.print_kitchen_slip` and the styled `KitchenSlipDialog` (preview with
@@ -285,11 +296,11 @@ Buttons: Customer Receipt, Kitchen Token, Both, Print Later, Cancel.
 - As built, print transport auto-detects thermal receipt printers (`raw` ESC/POS) versus
   office/virtual printers (`gdi` Windows driver); Settings > Printing method can force
   Auto, raw ESC/POS or GDI graphics. Raw output uses the PC437 code page, default line
-  spacing, bold headings/totals and retries partial spooler writes; GDI output renders a
-  centred 80 mm/58 mm fixed-width column with drawn separators, bold emphasis, logos and
-  automatic pagination. Long restaurant/supplier names and detail values wrap instead of
-  truncating, detail fields align to a 10-column value margin, and the test page shows
-  the printer, method and date.
+  spacing, bold emphasis and retries partial spooler writes; GDI output renders a
+  zero-margin 72 mm (80 mm paper) or 48 mm (58 mm paper) fixed-width column with dashed
+  separators, 12/13/15 px-equivalent body/strong/title weights, logos and automatic
+  pagination. Long restaurant/supplier names and item names wrap instead of truncating,
+  and the test page shows the printer, method and date.
 
 ## 8. Sales module
 
@@ -571,7 +582,7 @@ The UI may hide unauthorized buttons, but every service operation must also enfo
 ## 17. Settings
 
 Restaurant:
-- Name, logo, address, phone, currency, receipt footer.
+- Name, logo, address (line and city), phone (one number or two comma-separated), currency.
 
 POS:
 - Default order type, product grid size, search behavior, discount rules, delivery fee, order number prefix.
