@@ -36,7 +36,7 @@ from forgepos.modules.settings.service import SettingsService
 
 BACKUP_PREFIX = "forgepos"
 _FILE_PATTERN = re.compile(
-    r"^forgepos-\d{8}-\d{6}(?:-pre-restore|-pre-reset)?(?:-\d+)?\.db$"
+    r"^forgepos-\d{8}-\d{6}(?:-pre-restore|-pre-reset|-uploaded)?(?:-\d+)?\.db$"
 )
 _TRIGGERS = ("manual", "scheduled", "pre_restore", "pre_reset")
 _SUFFIXES = {
@@ -403,6 +403,83 @@ class BackupService:
             return [self.create_backup("scheduled", now=now)]
         except ForgeError:
             return []  # the failed attempt is recorded in backup_runs
+
+    # ----------------------------------------------------------- upload/restore
+    def validate_backup_file(
+        self, actor: object, backup_path: str | os.PathLike[str]
+    ) -> Path:
+        """Check that a chosen file is an intact ForgePOS backup before restoring."""
+        require_permission(actor, "settings.manage")
+        source_path = Path(backup_path).expanduser()
+        _validate_forgepos_backup(source_path)
+        return source_path
+
+    def upload_backup(
+        self,
+        actor: object,
+        backup_path: str | os.PathLike[str],
+        *,
+        now: datetime | None = None,
+    ) -> Path:
+        """Copy an external ForgePOS backup into the managed backup folder.
+
+        The file is validated first, copied through the SQLite backup API while
+        keeping the original untouched, integrity-checked and named with the
+        ``-uploaded`` suffix so it appears in the Backups list.
+        """
+        require_permission(actor, "settings.manage")
+        source_path = self.validate_backup_file(actor, backup_path)
+        folder = self.target_dir()
+        resolved_folder = folder.resolve() if folder.exists() else folder
+        if source_path.parent.resolve() == resolved_folder and _FILE_PATTERN.fullmatch(
+            source_path.name
+        ):
+            return source_path
+
+        now = now or datetime.now()
+        folder.mkdir(parents=True, exist_ok=True)
+        final_path = folder / self._next_file_name(folder, now, "-uploaded")
+        temp_path = folder / f"{final_path.name}.part"
+        try:
+            with closing(sqlite3.connect(str(source_path), timeout=10.0)) as source:
+                with closing(sqlite3.connect(str(temp_path))) as destination:
+                    source.backup(destination)
+            if not _sqlite_integrity_ok(temp_path):
+                raise ForgeError("The uploaded backup copy failed its integrity check.")
+            os.replace(temp_path, final_path)
+        except (OSError, sqlite3.Error, ForgeError) as exc:
+            try:
+                temp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            message = str(exc) or "The backup file could not be copied."
+            raise ForgeError(f"Backup upload failed: {message}") from exc
+
+        actor_id, actor_name = _actor_fields(actor)
+        self._audit.log(
+            "backup.uploaded",
+            user_id=actor_id,
+            username=actor_name,
+            entity_type="backup",
+            detail=f"file={source_path.name}, stored_as={final_path.name}",
+        )
+        return final_path
+
+    def restore_uploaded_backup(
+        self,
+        actor: object,
+        backup_path: str | os.PathLike[str],
+        *,
+        now: datetime | None = None,
+    ) -> dict[str, str]:
+        """Upload an external backup file into the backup folder and restore it."""
+        require_permission(actor, "settings.manage")
+        source_path = self.validate_backup_file(actor, backup_path)
+        uploaded_path = self.upload_backup(actor, source_path, now=now)
+        result = self.restore_backup(actor, uploaded_path, now=now)
+        result["original_file"] = str(source_path)
+        result["uploaded_copy"] = str(uploaded_path)
+        return result
 
     # ----------------------------------------------------------------- restore
     def restore_backup(

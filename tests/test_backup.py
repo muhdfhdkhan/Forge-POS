@@ -216,6 +216,99 @@ def test_restore_rejects_bad_files_and_requires_permission(
         backup.restore_backup(RESTRICTED, snapshot.file_path)
 
 
+# --------------------------------------------------------- upload & restore
+def test_upload_external_backup_saves_managed_copy(backup: BackupService, backup_folder: Path, settings: SettingsService, admin, tmp_path: Path, audit_actions) -> None:
+    settings.update(admin, {"restaurant_name": "Before Upload"})
+    snapshot = backup.backup_now(admin)
+    external_dir = tmp_path / "usb-drive"
+    external_dir.mkdir()
+    external = external_dir / "from-usb.db"
+    external.write_bytes(Path(snapshot.file_path).read_bytes())
+    original_bytes = external.read_bytes()
+    settings.update(admin, {"restaurant_name": "After Snapshot"})
+
+    stored = backup.upload_backup(
+        admin, external, now=datetime(2026, 12, 21, 12, 0, 0)
+    )
+
+    assert stored.parent == backup_folder
+    assert stored.name == "forgepos-20261221-120000-uploaded.db"
+    assert stored.is_file()
+    assert external.is_file() and external.read_bytes() == original_bytes
+    # Uploading only stores a managed copy; the live settings stay untouched.
+    assert settings.get("restaurant_name") == "After Snapshot"
+    files = [f.name for f in backup.list_backup_files()]
+    assert stored.name in files
+    assert audit_actions()[-1] == "backup.uploaded"
+    with closing(sqlite3.connect(stored)) as conn:
+        assert conn.execute("SELECT value FROM settings WHERE key = 'restaurant_name'").fetchone()[0] == "Before Upload"
+
+    # Collision with the same timestamp gets a numeric suffix that is still listed.
+    second = backup.upload_backup(admin, external, now=datetime(2026, 12, 21, 12, 0, 0))
+    assert second.name == "forgepos-20261221-120000-uploaded-2.db"
+    assert second.name in [f.name for f in backup.list_backup_files()]
+
+    # Choosing a file already managed by ForgePOS does not duplicate it.
+    same = backup.upload_backup(admin, stored, now=datetime(2026, 12, 21, 12, 30, 0))
+    assert same == stored
+    assert audit_actions().count("backup.uploaded") == 2
+
+
+def test_restore_uploaded_backup_validates_copies_and_restores(backup: BackupService, backup_folder: Path, settings: SettingsService, admin, tmp_path: Path, audit_actions) -> None:
+    settings.update(admin, {"restaurant_name": "Before Restore"})
+    snapshot = backup.backup_now(admin)
+    external = tmp_path / "restore-me.db"
+    external.write_bytes(Path(snapshot.file_path).read_bytes())
+    settings.update(admin, {"restaurant_name": "After Restore Point"})
+
+    result = backup.restore_uploaded_backup(
+        admin, external, now=datetime(2026, 12, 21, 13, 0, 0)
+    )
+
+    assert settings.get("restaurant_name") == "Before Restore"
+    uploaded = Path(result["uploaded_copy"])
+    assert uploaded.parent == backup_folder
+    assert uploaded.name == "forgepos-20261221-130000-uploaded.db"
+    assert uploaded.is_file()
+    assert result["restored_from"] == str(uploaded)
+    assert result["original_file"] == str(external)
+    assert external.is_file()
+    pre = Path(result["pre_restore_backup"])
+    assert pre.is_file() and pre.name.endswith("-pre-restore.db")
+    with closing(sqlite3.connect(pre)) as conn:
+        assert conn.execute("SELECT value FROM settings WHERE key = 'restaurant_name'").fetchone()[0] == "After Restore Point"
+        upload_events = conn.execute("SELECT COUNT(*) FROM audit_logs WHERE action = 'backup.uploaded'").fetchone()[0]
+        assert upload_events == 1
+    assert any(f.name == uploaded.name for f in backup.list_backup_files())
+    assert audit_actions()[-1] == "backup.restored"
+
+
+def test_upload_and_restore_reject_bad_files_and_require_permission(backup: BackupService, backup_folder: Path, admin, tmp_path: Path) -> None:
+    not_sqlite = tmp_path / "notes.db"
+    not_sqlite.write_text("not a database", encoding="utf-8")
+    foreign = tmp_path / "foreign.db"
+    with closing(sqlite3.connect(foreign)) as conn:
+        conn.execute("CREATE TABLE something (id INTEGER PRIMARY KEY)")
+    missing = tmp_path / "missing.db"
+
+    for bad in (missing, not_sqlite, foreign):
+        with pytest.raises(ForgeError):
+            backup.validate_backup_file(admin, bad)
+        with pytest.raises(ForgeError):
+            backup.upload_backup(admin, bad)
+        with pytest.raises(ForgeError):
+            backup.restore_uploaded_backup(admin, bad)
+    assert list(backup_folder.glob("*.db")) == [] if backup_folder.exists() else True
+
+    snapshot = backup.backup_now(admin)
+    with pytest.raises(PermissionDenied):
+        backup.validate_backup_file(RESTRICTED, snapshot.file_path)
+    with pytest.raises(PermissionDenied):
+        backup.upload_backup(RESTRICTED, snapshot.file_path)
+    with pytest.raises(PermissionDenied):
+        backup.restore_uploaded_backup(RESTRICTED, snapshot.file_path)
+
+
 # -------------------------------------------------------------------------- reset
 def test_reset_requires_permission_password_and_confirmation(
     backup: BackupService, backup_folder: Path, admin, auth: AuthService

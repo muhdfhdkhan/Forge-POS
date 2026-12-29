@@ -409,6 +409,9 @@ class SettingsPage(BasePage):
             buttons, text="Backup Now", style="SmallPrimary.TButton", command=self._backup_now, cursor="hand2"
         ).pack(side="left")
         ttk.Button(
+            buttons, text="Upload Backup & Restore…", style="SmallGhost.TButton", command=self._upload_restore_backup, cursor="hand2"
+        ).pack(side="left", padx=(6, 0))
+        ttk.Button(
             buttons, text="Restore Selected", style="SmallGhost.TButton", command=self._restore_selected, cursor="hand2"
         ).pack(side="left", padx=(6, 0))
         ttk.Button(
@@ -441,6 +444,13 @@ class SettingsPage(BasePage):
         )
         wrap.pack(fill="x")
         self._backup_tree.bind("<Double-1>", lambda _event: self._restore_selected())
+        ttk.Label(
+            backup,
+            text="Upload Backup & Restore lets you choose a ForgePOS backup file from anywhere on this PC (for example a USB drive). It is validated, saved into the backup folder as an uploaded copy, then restored with a safety backup first.",
+            style="CardText.TLabel",
+            wraplength=520,
+            justify="left",
+        ).pack(anchor="w", pady=(6, 0))
 
     def reload_backups(self) -> None:
         """Refresh the backup file list and last-run summary."""
@@ -509,6 +519,39 @@ class SettingsPage(BasePage):
             return
         try:
             self.services.backup.restore_backup(self.user, item.path)
+        except (ForgeError, ValueError, OSError) as exc:
+            self._set_status(f"Restore failed: {exc}", error=True)
+            return
+        self.services.on_restore()
+
+    def _upload_restore_backup(self) -> None:
+        chosen = filedialog.askopenfilename(
+            parent=self,
+            title="ForgePOS — Upload Backup File to Restore",
+            filetypes=(("ForgePOS backups", "*.db"), ("All files", "*.*")),
+        )
+        if not chosen:
+            return
+        try:
+            source_path = self.services.backup.validate_backup_file(self.user, chosen)
+        except (ForgeError, ValueError, OSError) as exc:
+            self._set_status(f"Restore failed: {exc}", error=True)
+            return
+        confirmed = messagebox.askyesno(
+            "ForgePOS — Upload & Restore Backup",
+            (
+                f"Upload and restore {source_path.name}?\n\n"
+                "The file is checked and saved into the backup folder as an uploaded copy, then "
+                "its contents replace the current database, products, sales, staff and settings. "
+                "A safety backup of the current data is saved first. The original file is not changed. "
+                "You will be signed out and must sign in again with an account from the restored backup."
+            ),
+            parent=self,
+        )
+        if not confirmed:
+            return
+        try:
+            self.services.backup.restore_uploaded_backup(self.user, source_path)
         except (ForgeError, ValueError, OSError) as exc:
             self._set_status(f"Restore failed: {exc}", error=True)
             return
