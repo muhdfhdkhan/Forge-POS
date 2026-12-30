@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -116,7 +115,7 @@ def test_failed_update_does_not_write_audit_event(
     assert audit_actions() == ["admin.created"]
 
 
-def test_printing_backup_and_activation_defaults(settings: SettingsService) -> None:
+def test_printing_and_backup_defaults(settings: SettingsService) -> None:
     values = settings.get_all()
     assert values["print_mode"] == "both"
     assert values["print_transport"] == "auto"
@@ -126,10 +125,15 @@ def test_printing_backup_and_activation_defaults(settings: SettingsService) -> N
     assert values["backup_enabled"] == "0"
     assert values["backup_times"] == ""
     assert values["backup_retention"] == "30"
-    assert values["license_email"] == ""
-    assert values["smtp_host"] == "smtp.gmail.com"
-    assert values["smtp_port"] == "587"
-    assert values["smtp_password"] == ""
+    # Activation mail is built into the app; Gmail setup is not a setting.
+    for removed in (
+        "license_email",
+        "smtp_host",
+        "smtp_port",
+        "smtp_username",
+        "smtp_password",
+    ):
+        assert removed not in values
 
 
 def test_printing_settings_validate_and_normalise(settings: SettingsService, admin) -> None:
@@ -177,44 +181,17 @@ def test_backup_schedule_settings_validate(settings: SettingsService, admin) -> 
             settings.update(admin, {"backup_retention": bad})
 
 
-def test_activation_email_settings_store_password_obfuscated(
-    settings: SettingsService, admin, db: Database
-) -> None:
-    with pytest.raises(ForgeError, match="valid email"):
-        settings.update(admin, {"license_email": "not-an-email"})
-    with pytest.raises(ForgeError, match="SMTP port"):
-        settings.update(admin, {"smtp_port": "70000"})
-    with pytest.raises(ForgeError, match="SMTP server"):
-        settings.update(admin, {"smtp_host": "  "})
-    with pytest.raises(ForgeError, match="Gmail address"):
-        settings.update(admin, {"smtp_username": "owner"})
-
-    updated = settings.update(
-        admin,
-        {
-            "license_email": "owner@gmail.com",
-            "smtp_username": "owner@gmail.com",
-            "smtp_password": "abcd efgh ijkl mnop",
-            "smtp_port": "587",
-        },
-    )
-    assert updated["license_email"] == "owner@gmail.com"
-    assert updated["smtp_password"] == ""  # never echoed back by get_all
-
-    with closing(db.connect()) as conn:
-        stored = conn.execute("SELECT value FROM settings WHERE key = 'smtp_password'").fetchone()[0]
-    assert stored.startswith("enc:v1:")
-    assert "abcd efgh" not in stored
-
-    config = settings.smtp_config()
-    assert config["password"] == "abcd efgh ijkl mnop"
-    assert config["owner_email"] == "owner@gmail.com"
-    assert config["port"] == 587
-
-    # A blank password field keeps the existing secret.
-    settings.update(admin, {"restaurant_name": "Still Here", "smtp_password": ""})
-    assert settings.get("smtp_password") == "abcd efgh ijkl mnop"
-    assert settings.get("restaurant_name") == "Still Here"
+def test_activation_email_is_not_a_setting(settings: SettingsService, admin) -> None:
+    for key, value in (
+        ("license_email", "owner@gmail.com"),
+        ("smtp_username", "owner@gmail.com"),
+        ("smtp_password", "abcd efgh ijkl mnop"),
+        ("smtp_host", "smtp.gmail.com"),
+        ("smtp_port", "587"),
+    ):
+        with pytest.raises(ForgeError, match="Unknown setting"):
+            settings.update(admin, {key: value})
+    assert "smtp_config" not in dir(settings)
 
 
 def test_logo_upload_copies_valid_image_into_data_folder(

@@ -8,15 +8,15 @@ How it works (deliberately simple for the owner):
   folder. The record is bound to a machine fingerprint built from several
   Windows identifiers (MachineGuid, system-volume serial, computer name, MAC),
   so it stops working when the program folder is copied to another computer.
-* The program folder also carries a signed ``activation_config.json`` with the
-  owner's e-mail and Gmail delivery settings (set in Settings > Security &
-  Activation). A copied install can therefore still e-mail a one-time code to
-  the owner without any manual setup on the new computer.
+* Activation codes are always sent to the fixed ForgePOS owner address
+  (``ACTIVATION_EMAIL``) using a signed, gitignored sender configuration
+  (``config/activation_mail.json``) that is bundled into the frozen build.
+  No Gmail setup is required in Settings or on the copied computer.
 * When the program folder is copied to another computer, the marker is present
   but the matching hardware-bound record is missing (or belongs to different
   hardware). ForgePOS then shows the activation screen instead of the login:
-  "Send OTP" e-mails a 6-digit code to the owner's Gmail address and entering
-  that code writes a new record for this computer.
+  "Send OTP" e-mails a 6-digit code to ``ACTIVATION_EMAIL`` and entering that
+  code writes a new record for this computer.
 
 Limits are on purpose: this is an access-control measure that stops casual
 copying, not absolute anti-copy protection. The signing keys ship with the
@@ -52,7 +52,6 @@ from forgepos.core.security import (
     generate_otp,
     generate_salt,
     hash_password,
-    obfuscate_secret,
     sign_text,
     verify_password,
     verify_signature,
@@ -61,15 +60,16 @@ from forgepos.modules.auth.permissions import require_permission
 from forgepos.modules.settings.service import SettingsService
 
 PRODUCT = "forgepos"
+ACTIVATION_EMAIL = "tomxyz020@gmail.com"
+MAIL_CONFIG_RELATIVE_PATH = Path("config") / "activation_mail.json"
 OTP_DIGITS = 6
 OTP_TTL_MINUTES = 10
 OTP_MAX_ATTEMPTS = 5
 OTP_RESEND_SECONDS = 60
 
 MISSING_CONFIG_MESSAGE = (
-    "Activation e-mail is not set up for this copy of ForgePOS. On the original "
-    "computer open Settings > Security & Activation, save the owner's Gmail address "
-    "and Gmail App Password, then copy activation_config.json into this program folder."
+    "Activation e-mail is not built into this ForgePOS copy. Reinstall ForgePOS "
+    "from the official installer or portable package."
 )
 
 # Signing keys for the local activation files (marker, record, config, OTP).
@@ -196,10 +196,44 @@ def _unseal(path: Path) -> dict[str, object] | None:
     return data
 
 
+def activation_mail_config_path() -> Path:
+    """Path to the bundled sender config (override for tests/local tooling)."""
+    override = os.environ.get("FORGEPOS_ACTIVATION_MAIL_CONFIG", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return paths.project_root() / MAIL_CONFIG_RELATIVE_PATH
+
+
+def load_activation_mail_config() -> dict[str, object] | None:
+    """Return the built-in sender configuration, or None when missing/invalid.
+
+    The recipient is deliberately fixed to ``ACTIVATION_EMAIL``; the config only
+    supplies the authenticated Gmail sender. The app password is stored
+    obfuscated in the signed JSON file and is never committed to Git.
+    """
+    config = _unseal(activation_mail_config_path())
+    if not config:
+        return None
+    username = str(config.get("username") or "").strip()
+    password = str(config.get("password") or "")
+    if not username or not password:
+        return None
+    try:
+        port = int(config.get("port") or 587)
+    except (TypeError, ValueError):
+        port = 587
+    return {
+        "host": str(config.get("host") or "smtp.gmail.com").strip() or "smtp.gmail.com",
+        "port": port,
+        "username": username,
+        "password": deobfuscate_secret(password),
+        "owner_email": ACTIVATION_EMAIL,
+    }
+
+
 SMTP_AUTH_HELP = (
-    "Gmail rejected the sign-in. Use the 16-character Google App Password "
-    "(not the normal Gmail password) and make sure 2-Step Verification is turned on "
-    "for the Gmail account, then save a fresh App Password."
+    "Gmail rejected the built-in activation sender sign-in. The ForgePOS build "
+    "needs a fresh 16-character Google App Password configured by the developer."
 )
 
 
@@ -298,13 +332,8 @@ class LicenseService:
     def _read_record(self) -> dict[str, object] | None:
         return _unseal(paths.activation_record_path())
 
-    def _read_config(self) -> dict[str, object] | None:
-        config = _unseal(paths.activation_config_path())
-        if not config:
-            return None
-        if not all(config.get(key) for key in ("owner_email", "username", "password")):
-            return None
-        return config
+    def _mail_config(self) -> dict[str, object] | None:
+        return load_activation_mail_config()
 
     def _read_otp(self) -> dict[str, object] | None:
         return _unseal(paths.otp_record_path())
@@ -354,11 +383,13 @@ class LicenseService:
         and True is returned.
         """
         marker_path = paths.install_marker_path()
-        config_path = paths.activation_config_path()
+        # Legacy copies may still carry the old activation_config.json; its
+        # presence keeps the copied-install gate active even if the hidden
+        # marker was not copied. New builds use the bundled mail config instead.
+        legacy_config_exists = paths.activation_config_path().exists()
         record = self._read_record()
         marker = self._read_marker()
         marker_exists = marker_path.exists()
-        config_exists = config_path.exists()
 
         if record is not None and record.get("fingerprint") == machine_fingerprint():
             if marker is not None and marker.get("install_id") == record.get("install_id"):
@@ -369,7 +400,7 @@ class LicenseService:
                 return False
             return True  # marker tampered with or belongs to a different install
 
-        if marker is None and not marker_exists and not config_exists:
+        if marker is None and not marker_exists and not legacy_config_exists:
             self._register_first_run()
             return False
         return True
@@ -409,10 +440,10 @@ class LicenseService:
             raise ForgeError(f"Could not send e-mail: {exc}") from exc
 
     def request_otp(self, *, now: datetime | None = None) -> dict[str, object]:
-        """E-mail a fresh 6-digit activation code to the owner's Gmail address."""
+        """E-mail a fresh 6-digit activation code to the fixed owner address."""
         if not self.needs_activation():
             raise ForgeError("ForgePOS is already activated on this computer.")
-        config = self._read_config()
+        config = self._mail_config()
         if config is None:
             raise ForgeError(MISSING_CONFIG_MESSAGE)
 
@@ -432,11 +463,8 @@ class LicenseService:
 
         code = generate_otp(OTP_DIGITS)
         salt = generate_salt()
-        owner_email = str(config["owner_email"])
-        delivery = {
-            **config,
-            "password": deobfuscate_secret(str(config.get("password") or "")),
-        }
+        owner_email = ACTIVATION_EMAIL
+        delivery = {**config, "owner_email": owner_email}
         subject = "Your ForgePOS activation code"
         body = (
             "Hello,\n\n"
@@ -527,72 +555,14 @@ class LicenseService:
             detail=f"computer={machine_name()}, method=email_code",
         )
 
-    # ---------------------------------------------------- settings -> install file
-    def sync_from_settings(self, actor: object | None = None) -> bool:
-        """Write the signed install-folder activation config from saved settings.
-
-        Returns True when a complete configuration was written, False when the
-        settings are incomplete (any stale config file is removed). Call this
-        after saving activation settings, never blindly on startup: a fresh
-        database on another computer must not wipe the carried config.
-        """
-        config = self._settings.smtp_config()
-        owner = str(config.get("owner_email") or "").strip()
-        username = str(config.get("username") or "").strip()
-        password = str(config.get("password") or "")
-        target = paths.activation_config_path()
-
-        if not owner or not username or not password:
-            if target.exists():
-                try:
-                    paths.remove_file(target)
-                except OSError:
-                    pass
-                self._safe_audit("activation.config_removed", actor=actor)
-            return False
-
-        payload: dict[str, object] = {
-            "product": PRODUCT,
-            "kind": "activation-config",
-            "owner_email": owner,
-            "host": str(config.get("host") or "smtp.gmail.com"),
-            "port": int(config.get("port") or 587),
-            "username": username,
-            "password": obfuscate_secret(password),
-            "updated_at": datetime.now().isoformat(timespec="seconds"),
-        }
-        existing = _unseal(target)
-        changed = True
-        if existing is not None:
-            old = {key: value for key, value in existing.items() if key != "updated_at"}
-            new = {key: value for key, value in payload.items() if key != "updated_at"}
-            # The password is re-obfuscated with a fresh nonce every time, so
-            # compare the decoded secrets instead of the tokens.
-            old["password"] = deobfuscate_secret(str(old.get("password") or ""))
-            new["password"] = deobfuscate_secret(str(new.get("password") or ""))
-            changed = old != new
-        if changed:
-            _seal(target, payload)
-            self._safe_audit(
-                "activation.config_synced",
-                detail=f"owner={mask_email(owner)}, exists_before={existing is not None}",
-                actor=actor,
-            )
-        return True
-
     def send_test_email(self, actor: object) -> dict[str, str]:
-        """Send a test message to the owner's address. Requires ``settings.manage``."""
+        """Send a test message to the fixed owner address. Requires ``settings.manage``."""
         require_permission(actor, "settings.manage")
-        config = self._settings.smtp_config()
-        owner = str(config.get("owner_email") or "").strip()
-        username = str(config.get("username") or "").strip()
-        password = str(config.get("password") or "")
-        if not owner or not username or not password:
-            raise ForgeError(
-                "Save the owner e-mail, Gmail address and Gmail App Password first."
-            )
-        delivery = {**config, "owner_email": owner, "username": username, "password": password}
-        self.sync_from_settings(actor)
+        config = self._mail_config()
+        if config is None:
+            raise ForgeError(MISSING_CONFIG_MESSAGE)
+        owner = ACTIVATION_EMAIL
+        delivery = {**config, "owner_email": owner}
         subject = "ForgePOS activation e-mail test"
         body = (
             "Hello,\n\n"
@@ -617,7 +587,7 @@ class LicenseService:
         needs = self.needs_activation()
         record = self._read_record() or {}
         marker = self._read_marker() or {}
-        config = self._read_config()
+        config = self._mail_config()
         activated = not needs
         return LicenseStatus(
             activated=activated,
@@ -627,6 +597,6 @@ class LicenseService:
             install_id=str(marker.get("install_id") or ""),
             activated_at=str(record.get("activated_at") or "") if activated else "",
             method=str(record.get("method") or "") if activated else "",
-            owner_email_masked=mask_email(str(config["owner_email"])) if config else "",
+            owner_email_masked=mask_email(ACTIVATION_EMAIL) if config else "",
             activation_email_ready=config is not None,
         )

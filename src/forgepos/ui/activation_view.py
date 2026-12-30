@@ -103,7 +103,7 @@ class ActivationView(ttk.Frame):
 
         steps = (
             "1  Press Send OTP",
-            "2  Check the owner's Gmail inbox",
+            "2  Check the ForgePOS owner e-mail inbox",
             "3  Enter the 6-digit code",
         )
         for index, step in enumerate(steps):
@@ -138,7 +138,7 @@ class ActivationView(ttk.Frame):
             form,
             text=(
                 "ForgePOS only runs on the computer where it was installed. To use this copy here, "
-                "send a one-time code to the owner's e-mail and enter it below."
+                "send a one-time code to the ForgePOS owner e-mail and enter it below."
             ),
             style="FormSub.TLabel",
             wraplength=_WRAP,
@@ -238,8 +238,8 @@ class ActivationView(ttk.Frame):
         ttk.Label(
             form,
             text=(
-                "Settings are kept with the program copy. If no activation e-mail is shown above, "
-                "copy activation_config.json from the original computer into this program folder."
+                "Activation codes are sent automatically to the ForgePOS owner e-mail. "
+                "No Gmail setup is needed; the computer needs internet access."
             ),
             style="WhiteMuted.TLabel",
             wraplength=_WRAP,

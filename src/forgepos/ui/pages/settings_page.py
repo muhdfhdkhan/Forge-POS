@@ -76,20 +76,8 @@ class SettingsPage(BasePage):
         self._backup_info_var = tk.StringVar(value="")
         self._backup_files: dict[str, BackupFile] = {}
 
-        # ---- activation e-mail ---------------------------------------------
-        self.license_email_var = tk.StringVar(value=values.get("license_email", ""))
-        self.smtp_host_var = tk.StringVar(value=values.get("smtp_host", "smtp.gmail.com"))
-        self.smtp_port_var = tk.StringVar(value=values.get("smtp_port", "587"))
-        self.smtp_username_var = tk.StringVar(value=values.get("smtp_username", ""))
-        self.smtp_password_var = tk.StringVar()
-        self._activation_original = {
-            "license_email": values.get("license_email", ""),
-            "smtp_host": values.get("smtp_host", "smtp.gmail.com"),
-            "smtp_port": values.get("smtp_port", "587"),
-            "smtp_username": values.get("smtp_username", ""),
-        }
+        # ---- activation status ----------------------------------------------
         self._activation_status_var = tk.StringVar(value="")
-        self._activation_note_var = tk.StringVar(value="")
 
         # ---- reset ----------------------------------------------------------
         self._reset_password_var = tk.StringVar()
@@ -596,7 +584,7 @@ class SettingsPage(BasePage):
         self._heading(
             card,
             "Security & Activation",
-            "This copy is bound to this computer. If its program folder is copied to another computer, ForgePOS asks for a one-time code e-mailed to the owner's Gmail address.",
+            "This copy is bound to this computer. If its program folder is copied to another computer, ForgePOS asks for a one-time code sent automatically to the ForgePOS owner e-mail.",
         )
         self._activation_status_label = tk.Label(
             card,
@@ -610,56 +598,7 @@ class SettingsPage(BasePage):
             pady=8,
             wraplength=500,
         )
-        self._activation_status_label.pack(fill="x", pady=(8, 8))
-
-        grid, add = self._form(card)
-        add(
-            "Owner e-mail",
-            ttk.Entry(grid, textvariable=self.license_email_var, style="Form.TEntry"),
-            hint="The Gmail address that receives activation codes (for example owner@gmail.com).",
-        )
-        add(
-            "Gmail address",
-            ttk.Entry(grid, textvariable=self.smtp_username_var, style="Form.TEntry"),
-            hint="The Gmail account used to send the codes. Usually the same as the owner e-mail.",
-        )
-        add(
-            "Gmail App Password",
-            ttk.Entry(grid, textvariable=self.smtp_password_var, style="Form.TEntry", show="•"),
-            hint="16-character Google App Password (not the normal Gmail password). Leave blank while saving other settings to keep the stored one.",
-        )
-        add(
-            "SMTP server",
-            ttk.Entry(grid, textvariable=self.smtp_host_var, style="Form.TEntry", width=22),
-            stretch=False,
-            hint="Gmail: smtp.gmail.com",
-        )
-        add(
-            "SMTP port",
-            ttk.Entry(grid, textvariable=self.smtp_port_var, style="Form.TEntry", width=8),
-            stretch=False,
-            hint="Gmail: 587 (TLS).",
-        )
-        row = ttk.Frame(card, style="White.TFrame")
-        row.pack(fill="x", pady=(8, 0))
-        ttk.Button(
-            row,
-            text="Send Test Email",
-            style="SmallGhost.TButton",
-            command=self._send_test_email,
-            cursor="hand2",
-        ).pack(side="left")
-        self._activation_note_label = tk.Label(
-            row,
-            textvariable=self._activation_note_var,
-            bg=COLORS["workspace"],
-            fg=COLORS["muted"],
-            font=ui_font(9),
-            wraplength=380,
-            justify="left",
-            anchor="w",
-        )
-        self._activation_note_label.pack(side="left", padx=(10, 0))
+        self._activation_status_label.pack(fill="x", pady=(8, 0))
 
     def _refresh_activation_status(self) -> None:
         try:
@@ -670,11 +609,11 @@ class SettingsPage(BasePage):
         if status.activated:
             headline = f"Activated on this computer  ·  {status.method_label}"
         else:
-            headline = "Activation required on this computer — open a new copy here needs an e-mailed code"
+            headline = "Activation required on this computer — enter the e-mailed 6-digit code"
         email_line = (
-            f"Activation e-mail ready for copied copies: {status.owner_email_masked}"
+            f"Activation code e-mail: {status.owner_email_masked} (sent automatically)"
             if status.activation_email_ready
-            else "Activation e-mail not configured yet — save the fields below to copy them into the program folder."
+            else "Activation e-mail is not built into this copy — reinstall from the official package."
         )
         lines = [
             headline,
@@ -683,75 +622,6 @@ class SettingsPage(BasePage):
             email_line,
         ]
         self._activation_status_var.set("\n".join(lines))
-
-    def _activation_values(self) -> dict[str, str]:
-        values: dict[str, str] = {
-            "license_email": self.license_email_var.get(),
-            "smtp_host": self.smtp_host_var.get(),
-            "smtp_port": self.smtp_port_var.get(),
-            "smtp_username": self.smtp_username_var.get(),
-        }
-        password = self.smtp_password_var.get().strip()
-        if password:
-            values["smtp_password"] = password
-        return values
-
-    def _persist_activation_settings(self) -> bool:
-        """Save the activation fields and sync the install-folder config.
-
-        Used by Send Test Email so the owner can type the Gmail details and
-        test them without clicking Save Settings first. Returns False and shows
-        the reason on the activation note when saving fails.
-        """
-        try:
-            updated = self.services.settings.update(self.user, self._activation_values())
-        except (ForgeError, ValueError) as exc:
-            self._set_activation_note(str(exc), error=True)
-            return False
-        config = self.services.settings.smtp_config()
-        complete = bool(
-            str(config.get("owner_email") or "").strip()
-            and str(config.get("username") or "").strip()
-            and str(config.get("password") or "")
-        )
-        if complete:
-            try:
-                self.services.licensing.sync_from_settings(self.user)
-            except (ForgeError, ValueError, OSError) as exc:
-                self._set_activation_note(
-                    f"Activation settings saved, but the activation config could not be written: {exc}",
-                    error=True,
-                )
-                return False
-        self._activation_original = {
-            "license_email": updated.get("license_email", ""),
-            "smtp_host": updated.get("smtp_host", "smtp.gmail.com"),
-            "smtp_port": updated.get("smtp_port", "587"),
-            "smtp_username": updated.get("smtp_username", ""),
-        }
-        self.smtp_password_var.set("")
-        self._refresh_activation_status()
-        return True
-
-    def _send_test_email(self) -> None:
-        self._set_activation_note("Sending test e-mail…", error=False)
-        if not self._persist_activation_settings():
-            return
-        try:
-            result = self.services.licensing.send_test_email(self.user)
-        except (ForgeError, ValueError, OSError) as exc:
-            self._set_activation_note(str(exc), error=True)
-            return
-        self._refresh_activation_status()
-        self._set_activation_note(
-            f"Test e-mail sent to {result.get('masked') or result.get('email')}.", error=False
-        )
-
-    def _set_activation_note(self, message: str, *, error: bool) -> None:
-        self._activation_note_var.set(message)
-        self._activation_note_label.configure(
-            fg=COLORS["error"] if error else COLORS["success"]
-        )
 
     # ------------------------------------------------------------------- reset
     def _build_reset(self, column: ttk.Frame) -> None:
@@ -929,14 +799,7 @@ class SettingsPage(BasePage):
             "backup_enabled": "1" if self.backup_enabled_var.get() else "0",
             "backup_times": self.backup_times_var.get(),
             "backup_retention": self.backup_retention_var.get(),
-            "license_email": self.license_email_var.get(),
-            "smtp_host": self.smtp_host_var.get(),
-            "smtp_port": self.smtp_port_var.get(),
-            "smtp_username": self.smtp_username_var.get(),
         }
-        password = self.smtp_password_var.get().strip()
-        if password:
-            values["smtp_password"] = password
         try:
             updated = self.services.settings.update(self.user, values)
         except (ForgeError, ValueError) as exc:
@@ -947,31 +810,6 @@ class SettingsPage(BasePage):
         self._refresh_logo_preview()
         self.shell.refresh_header()
 
-        synced = False
-        activation_changed = bool(password) or any(
-            values.get(key, "") != self._activation_original.get(key, "")
-            for key in ("license_email", "smtp_host", "smtp_port", "smtp_username")
-        )
-        config = self.services.settings.smtp_config()
-        complete = bool(config.get("owner_email") and config.get("username") and config.get("password"))
-        if activation_changed or complete:
-            try:
-                synced = self.services.licensing.sync_from_settings(self.user)
-            except (ForgeError, ValueError, OSError) as exc:
-                self._set_status(f"Settings saved, but activation config could not be written: {exc}", error=True)
-                self.smtp_password_var.set("")
-                self._refresh_activation_status()
-                return
-        self.smtp_password_var.set("")
-        self._activation_original = {
-            "license_email": values["license_email"],
-            "smtp_host": values["smtp_host"],
-            "smtp_port": self.services.settings.get("smtp_port"),
-            "smtp_username": values["smtp_username"],
-        }
         self._refresh_activation_status()
         self.reload_backups()
-        message = "Settings saved."
-        if synced:
-            message += " Activation e-mail configuration copied to the program folder."
-        self._set_status(message, error=False)
+        self._set_status("Settings saved.", error=False)

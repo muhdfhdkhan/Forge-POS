@@ -9,7 +9,6 @@ from decimal import Decimal, InvalidOperation
 from forgepos.core.audit import AuditRepository
 from forgepos.core.database import Database
 from forgepos.core.errors import ForgeError
-from forgepos.core.security import deobfuscate_secret, obfuscate_secret
 from forgepos.modules.auth.permissions import require_permission
 
 DEFAULTS: dict[str, str] = {
@@ -36,12 +35,6 @@ DEFAULTS: dict[str, str] = {
     "backup_enabled": "0",
     "backup_times": "",
     "backup_retention": "30",
-    # ---- activation e-mail delivery ---------------------------------------
-    "license_email": "",
-    "smtp_host": "smtp.gmail.com",
-    "smtp_port": "587",
-    "smtp_username": "",
-    "smtp_password": "",
 }
 
 PRINT_MODES: dict[str, str] = {
@@ -57,9 +50,7 @@ PRINT_TRANSPORTS: dict[str, str] = {
 }
 
 _TIME_PATTERN = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
-_EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _BOOL_KEYS = ("tax_enabled", "auto_close_enabled", "kitchen_show_prices", "backup_enabled")
-_SECRET_KEYS = ("smtp_password",)
 
 
 def _normalise_bool(key: str, value: object) -> str:
@@ -114,43 +105,19 @@ class SettingsService:
         return None if row is None else str(row["value"])
 
     def get_all(self) -> dict[str, str]:
-        """Return every setting, falling back to defaults for missing keys.
-
-        Secrets (the SMTP app password) are never included: the key is present as
-        an empty string so the settings form can leave it blank to keep the
-        current value.
-        """
+        """Return every setting, falling back to defaults for missing keys."""
         values = dict(DEFAULTS)
         with closing(self._db.connect()) as conn:
             for row in conn.execute("SELECT key, value FROM settings"):
                 if row["key"] in values:
-                    values[row["key"]] = "" if row["key"] in _SECRET_KEYS else row["value"]
+                    values[row["key"]] = row["value"]
         return values
 
     def get(self, key: str) -> str:
         if key not in DEFAULTS:
             raise KeyError(key)
         raw = self._raw(key)
-        if raw is None:
-            return DEFAULTS[key]
-        if key in _SECRET_KEYS:
-            return deobfuscate_secret(raw)
-        return raw
-
-    def smtp_config(self) -> dict[str, object]:
-        """Return the decoded mail-delivery configuration for activation e-mails."""
-        values = self.get_all()
-        try:
-            port = int(values.get("smtp_port", "587") or "587")
-        except ValueError:
-            port = 587
-        return {
-            "host": values.get("smtp_host", "smtp.gmail.com"),
-            "port": port,
-            "username": values.get("smtp_username", ""),
-            "password": self.get("smtp_password"),
-            "owner_email": values.get("license_email", ""),
-        }
+        return DEFAULTS[key] if raw is None else raw
 
     # ------------------------------------------------------------------ writes
     def update(self, actor: object, values: dict[str, object]) -> dict[str, str]:
@@ -164,11 +131,6 @@ class SettingsService:
         cleaned: dict[str, str] = {
             key: str(value if value is not None else "").strip() for key, value in values.items()
         }
-
-        # A blank secret field means "keep the current secret".
-        for secret in _SECRET_KEYS:
-            if secret in cleaned and not cleaned[secret]:
-                del cleaned[secret]
 
         if "restaurant_name" in cleaned and not cleaned["restaurant_name"]:
             raise ForgeError("Restaurant name is required.")
@@ -240,34 +202,9 @@ class SettingsService:
                 raise ForgeError("Backups to keep must be a whole number between 1 and 365.")
             cleaned["backup_retention"] = str(retention)
 
-        # ---- activation e-mail --------------------------------------------
-        if "license_email" in cleaned and cleaned["license_email"]:
-            if not _EMAIL_PATTERN.fullmatch(cleaned["license_email"]):
-                raise ForgeError(
-                    "Owner email must be a valid email address (for example owner@gmail.com)."
-                )
-        if "smtp_host" in cleaned and not cleaned["smtp_host"]:
-            raise ForgeError("SMTP server is required (for example smtp.gmail.com).")
-        if "smtp_port" in cleaned:
-            try:
-                port = int(cleaned["smtp_port"])
-            except ValueError as exc:
-                raise ForgeError("SMTP port must be a whole number between 1 and 65535.") from exc
-            if port < 1 or port > 65535:
-                raise ForgeError("SMTP port must be a whole number between 1 and 65535.")
-            cleaned["smtp_port"] = str(port)
-        if "smtp_username" in cleaned and cleaned["smtp_username"]:
-            if not _EMAIL_PATTERN.fullmatch(cleaned["smtp_username"]):
-                raise ForgeError(
-                    "SMTP username must be the full Gmail address (for example yourname@gmail.com)."
-                )
-        for secret in _SECRET_KEYS:
-            if secret in cleaned:
-                cleaned[secret] = obfuscate_secret(cleaned[secret])
-
         # Validate the combined result (for example tax enabled needs a rate).
         merged = self.get_all()
-        merged.update({key: value for key, value in cleaned.items() if key not in _SECRET_KEYS})
+        merged.update(cleaned)
         if merged["tax_enabled"] == "1" and Decimal(merged["tax_percent"]) <= 0:
             raise ForgeError("Enter a tax percentage greater than 0, or turn tax off.")
         if merged["backup_enabled"] == "1" and not merged["backup_times"]:

@@ -16,7 +16,9 @@ from forgepos.config import paths
 from forgepos.core.audit import AuditRepository
 from forgepos.core.database import Database
 from forgepos.core.errors import ForgeError, PermissionDenied
+from forgepos.core.security import obfuscate_secret
 from forgepos.modules.licensing import (
+    ACTIVATION_EMAIL,
     OTP_MAX_ATTEMPTS,
     OTP_TTL_MINUTES,
     LicenseService,
@@ -24,6 +26,11 @@ from forgepos.modules.licensing import (
     machine_fingerprint,
     machine_name,
     mask_email,
+)
+from forgepos.modules.licensing.service import (
+    _seal,
+    activation_mail_config_path,
+    load_activation_mail_config,
 )
 from forgepos.modules.settings import SettingsService
 
@@ -57,6 +64,9 @@ def isolated_license_paths(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("FORGEPOS_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("FORGEPOS_INSTALL_DIR", str(tmp_path / "install"))
     monkeypatch.setenv("FORGEPOS_MACHINE_ID", "PC-A")
+    monkeypatch.setenv(
+        "FORGEPOS_ACTIVATION_MAIL_CONFIG", str(tmp_path / "activation_mail.json")
+    )
 
 
 @pytest.fixture()
@@ -76,17 +86,28 @@ def licensing(
     return LicenseService(db, audit, settings, sender=outbox)
 
 
-def configure_mail(settings: SettingsService, admin, *, password: str = "abcd efgh ijkl mnop") -> None:
-    settings.update(
-        admin,
+def configure_mail(
+    *_ignored: object,
+    password: str = "abcd efgh ijkl mnop",
+    port: int = 587,
+    username: str = ACTIVATION_EMAIL,
+) -> Path:
+    """Write the signed built-in sender config used by activation e-mails."""
+    path = activation_mail_config_path()
+    _seal(
+        path,
         {
-            "license_email": "owner@gmail.com",
-            "smtp_username": "owner@gmail.com",
-            "smtp_password": password,
-            "smtp_host": "smtp.gmail.com",
-            "smtp_port": "587",
+            "product": "forgepos",
+            "kind": "activation-config",
+            "owner_email": "ignored-recipient@example.com",
+            "host": "smtp.gmail.com",
+            "port": port,
+            "username": username,
+            "password": obfuscate_secret(password),
+            "updated_at": "2026-12-30T00:00:00",
         },
     )
+    return path
 
 
 def copy_install_to_other_computer(
@@ -215,11 +236,18 @@ def test_copied_install_also_carrying_data_folder_still_requires_activation(
     assert licensing.needs_activation() is True
 
 
-def test_missing_marker_with_config_present_does_not_register_silently(
-    licensing: LicenseService, settings: SettingsService, admin, tmp_path: Path, monkeypatch
+def test_missing_marker_with_legacy_config_present_does_not_register_silently(
+    licensing: LicenseService, tmp_path: Path, monkeypatch
 ) -> None:
-    configure_mail(settings, admin)
-    licensing.sync_from_settings(admin)
+    assert licensing.needs_activation() is False
+    _seal(
+        paths.activation_config_path(),
+        {
+            "product": "forgepos",
+            "kind": "activation-config",
+            "owner_email": ACTIVATION_EMAIL,
+        },
+    )
     paths.remove_file(paths.install_marker_path())
     assert paths.activation_config_path().is_file()
     monkeypatch.setenv("FORGEPOS_DATA_DIR", str(tmp_path / "fresh_data"))
@@ -235,7 +263,7 @@ def test_request_otp_needs_configuration(
     assert licensing.needs_activation() is False
     copy_install_to_other_computer(tmp_path, monkeypatch)
 
-    with pytest.raises(ForgeError, match="Activation e-mail is not set up"):
+    with pytest.raises(ForgeError, match="Activation e-mail is not built into"):
         licensing.request_otp(now=T0)
     with pytest.raises(ForgeError, match="Request a new activation code first"):
         licensing.verify_otp("123456", now=T0)
@@ -244,21 +272,20 @@ def test_request_otp_needs_configuration(
 
 
 def test_otp_activation_flow_emails_owner_and_activates_the_computer(
-    licensing: LicenseService, settings: SettingsService, admin, tmp_path: Path, monkeypatch,
+    licensing: LicenseService, tmp_path: Path, monkeypatch,
     outbox: Outbox, audit_actions,
 ) -> None:
     assert licensing.needs_activation() is False  # PC-A registered on first run
-    configure_mail(settings, admin)
-    licensing.sync_from_settings(admin)
+    configure_mail()
     original_marker = json.loads(paths.install_marker_path().read_text(encoding="utf-8"))
     copy_install_to_other_computer(tmp_path, monkeypatch)
 
     result = licensing.request_otp(now=T0)
-    assert result["email"] == "ow***@gmail.com"
+    assert result["email"] == "to***@gmail.com"
     assert result["expires_in_minutes"] == OTP_TTL_MINUTES
     assert len(outbox.sent) == 1
     message = outbox.sent[0]
-    assert message["to"] == "owner@gmail.com"
+    assert message["to"] == ACTIVATION_EMAIL
     assert message["subject"] == "Your ForgePOS activation code"
     assert machine_name() in str(message["body"])
     assert message["config"]["password"] == "abcd efgh ijkl mnop"
@@ -293,12 +320,10 @@ def test_otp_activation_flow_emails_owner_and_activates_the_computer(
 
 
 def test_otp_request_resend_cooldown_and_expiry(
-    licensing: LicenseService, settings: SettingsService, admin, tmp_path: Path, monkeypatch,
-    outbox: Outbox,
+    licensing: LicenseService, tmp_path: Path, monkeypatch, outbox: Outbox
 ) -> None:
     assert licensing.needs_activation() is False
-    configure_mail(settings, admin)
-    licensing.sync_from_settings(admin)
+    configure_mail()
     copy_install_to_other_computer(tmp_path, monkeypatch)
 
     licensing.request_otp(now=T0)
@@ -325,12 +350,10 @@ def test_otp_request_resend_cooldown_and_expiry(
 
 
 def test_five_wrong_attempts_lock_the_code(
-    licensing: LicenseService, settings: SettingsService, admin, tmp_path: Path, monkeypatch,
-    outbox: Outbox,
+    licensing: LicenseService, tmp_path: Path, monkeypatch, outbox: Outbox
 ) -> None:
     assert licensing.needs_activation() is False
-    configure_mail(settings, admin)
-    licensing.sync_from_settings(admin)
+    configure_mail()
     copy_install_to_other_computer(tmp_path, monkeypatch)
     licensing.request_otp(now=T0)
     code = outbox.last_code()
@@ -351,11 +374,10 @@ def test_five_wrong_attempts_lock_the_code(
 
 
 def test_blank_code_does_not_consume_an_attempt(
-    licensing: LicenseService, settings: SettingsService, admin, tmp_path: Path, monkeypatch
+    licensing: LicenseService, tmp_path: Path, monkeypatch
 ) -> None:
     assert licensing.needs_activation() is False
-    configure_mail(settings, admin)
-    licensing.sync_from_settings(admin)
+    configure_mail()
     copy_install_to_other_computer(tmp_path, monkeypatch)
     licensing.request_otp(now=T0)
 
@@ -366,11 +388,10 @@ def test_blank_code_does_not_consume_an_attempt(
 
 
 def test_pending_code_is_bound_to_the_computer(
-    licensing: LicenseService, settings: SettingsService, admin, tmp_path: Path, monkeypatch, outbox: Outbox
+    licensing: LicenseService, tmp_path: Path, monkeypatch, outbox: Outbox
 ) -> None:
     assert licensing.needs_activation() is False
-    configure_mail(settings, admin)
-    licensing.sync_from_settings(admin)
+    configure_mail()
     copy_install_to_other_computer(tmp_path, monkeypatch, name="PC-B")
     licensing.request_otp(now=T0)
     code = outbox.last_code()
@@ -387,11 +408,10 @@ def test_pending_code_is_bound_to_the_computer(
 
 
 def test_send_failure_reports_error_and_allows_retry(
-    licensing: LicenseService, settings: SettingsService, admin, tmp_path: Path, monkeypatch, outbox: Outbox
+    licensing: LicenseService, tmp_path: Path, monkeypatch, outbox: Outbox
 ) -> None:
     assert licensing.needs_activation() is False
-    configure_mail(settings, admin)
-    licensing.sync_from_settings(admin)
+    configure_mail()
     copy_install_to_other_computer(tmp_path, monkeypatch)
 
     outbox.fail = ForgeError("Could not send e-mail: SMTP login failed")
@@ -405,81 +425,62 @@ def test_send_failure_reports_error_and_allows_retry(
     assert len(outbox.sent) == 1
 
 
-# ------------------------------------------------ config sync and test e-mail
-def test_sync_from_settings_writes_signed_config_and_removes_stale(
-    licensing: LicenseService, settings: SettingsService, admin, audit_actions
+# ------------------------------------------------ built-in mail config & test e-mail
+def test_builtin_mail_config_is_signed_and_always_targets_fixed_email(
+    licensing: LicenseService,
 ) -> None:
-    # Incomplete settings: nothing is written.
-    assert licensing.sync_from_settings(admin) is False
-    assert not paths.activation_config_path().exists()
+    assert load_activation_mail_config() is None
 
-    settings.update(admin, {"license_email": "owner@gmail.com"})
-    assert licensing.sync_from_settings(admin) is False
-
-    configure_mail(settings, admin)
-    assert licensing.sync_from_settings(admin) is True
-    config_path = paths.activation_config_path()
+    config_path = configure_mail()
     raw = config_path.read_text(encoding="utf-8")
     envelope = json.loads(raw)
-    assert envelope["data"]["owner_email"] == "owner@gmail.com"
-    assert envelope["data"]["username"] == "owner@gmail.com"
-    assert envelope["data"]["host"] == "smtp.gmail.com"
-    assert envelope["data"]["port"] == 587
     assert envelope["data"]["password"].startswith("enc:v1:")
     assert "abcd efgh" not in raw  # app password is not stored in clear text
-    assert "activation.config_synced" in audit_actions()
 
-    # Saving unchanged settings again does not rewrite or re-audit.
-    count = audit_actions().count("activation.config_synced")
-    assert licensing.sync_from_settings(admin) is True
-    assert audit_actions().count("activation.config_synced") == count
+    config = load_activation_mail_config()
+    assert config is not None
+    assert config["owner_email"] == ACTIVATION_EMAIL
+    assert config["owner_email"] != envelope["data"]["owner_email"]
+    assert config["username"] == ACTIVATION_EMAIL
+    assert config["host"] == "smtp.gmail.com"
+    assert config["port"] == 587
+    assert config["password"] == "abcd efgh ijkl mnop"
 
     # A tampered config is ignored.
     tampered = envelope.copy()
-    tampered["data"] = dict(envelope["data"], owner_email="attacker@example.com")
-    paths.unhide_file(config_path)
+    tampered["data"] = dict(envelope["data"], username="attacker@example.com")
     config_path.write_text(json.dumps(tampered), encoding="utf-8")
-    assert licensing._read_config() is None
+    assert load_activation_mail_config() is None
 
-    # Blank settings remove a stale config.
-    licensing.sync_from_settings(admin)
-    settings.update(admin, {"license_email": "", "smtp_username": ""})
-    assert licensing.sync_from_settings(admin) is False
-    assert not config_path.exists()
-
-
-def test_sync_from_settings_keeps_saved_password_when_blank(
-    licensing: LicenseService, settings: SettingsService, admin
-) -> None:
-    configure_mail(settings, admin)
-    licensing.sync_from_settings(admin)
-    settings.update(admin, {"license_email": "other.owner@gmail.com", "smtp_password": ""})
-    assert licensing.sync_from_settings(admin) is True
-    config = licensing._read_config()
-    assert config is not None
-    assert config["owner_email"] == "other.owner@gmail.com"
-    # The obfuscated password is carried over and still decodes for delivery.
-    from forgepos.core.security import deobfuscate_secret
-
-    assert deobfuscate_secret(str(config["password"])) == "abcd efgh ijkl mnop"
+    # An incomplete config is ignored too.
+    config_path.unlink()
+    _seal(
+        config_path,
+        {
+            "product": "forgepos",
+            "kind": "activation-config",
+            "username": ACTIVATION_EMAIL,
+            "password": "",
+        },
+    )
+    assert load_activation_mail_config() is None
 
 
-def test_send_test_email_requires_permission_and_configuration(
-    licensing: LicenseService, settings: SettingsService, admin, outbox: Outbox, audit_actions
+def test_send_test_email_requires_permission_and_builtin_config(
+    licensing: LicenseService, admin, outbox: Outbox, audit_actions
 ) -> None:
     with pytest.raises(PermissionDenied):
         licensing.send_test_email(RESTRICTED)
-    with pytest.raises(ForgeError, match="Save the owner e-mail"):
+    with pytest.raises(ForgeError, match="Activation e-mail is not built into"):
         licensing.send_test_email(admin)
     assert outbox.sent == []
 
-    configure_mail(settings, admin)
+    configure_mail()
     result = licensing.send_test_email(admin)
-    assert result == {"email": "owner@gmail.com", "masked": "ow***@gmail.com"}
+    assert result == {"email": ACTIVATION_EMAIL, "masked": "to***@gmail.com"}
     assert len(outbox.sent) == 1
-    assert outbox.sent[0]["to"] == "owner@gmail.com"
+    assert outbox.sent[0]["to"] == ACTIVATION_EMAIL
     assert outbox.sent[0]["subject"] == "ForgePOS activation e-mail test"
-    assert paths.activation_config_path().is_file()  # sending also syncs the config
     assert audit_actions()[-1] == "activation.test_email_sent"
 
     outbox.fail = RuntimeError("connection refused")
@@ -489,7 +490,7 @@ def test_send_test_email_requires_permission_and_configuration(
 
 # ------------------------------------------------------------------- status
 def test_status_reports_activation_details(
-    licensing: LicenseService, settings: SettingsService, admin, tmp_path: Path, monkeypatch, outbox: Outbox
+    licensing: LicenseService, tmp_path: Path, monkeypatch, outbox: Outbox
 ) -> None:
     status = licensing.status()
     assert status.activated is True
@@ -503,8 +504,7 @@ def test_status_reports_activation_details(
     install_id = status.install_id
     assert status.activated_at
 
-    configure_mail(settings, admin)
-    licensing.sync_from_settings(admin)
+    configure_mail()
     copy_install_to_other_computer(tmp_path, monkeypatch)
 
     before = licensing.status()
@@ -512,7 +512,7 @@ def test_status_reports_activation_details(
     assert before.needs_activation is True
     assert before.method == ""
     assert before.activation_email_ready is True
-    assert before.owner_email_masked == "ow***@gmail.com"
+    assert before.owner_email_masked == "to***@gmail.com"
     assert before.install_id == install_id  # marker travelled with the folder
 
     licensing.request_otp(now=T0)
@@ -559,7 +559,7 @@ def test_smtp_sender_uses_starttls_login_and_strips_app_password_spaces(
     FakeSMTP.instances = []
     monkeypatch.setattr("forgepos.modules.licensing.service.smtplib.SMTP", FakeSMTP)
 
-    configure_mail(settings, admin, password="abcd efgh ijkl mnop")
+    configure_mail(password="abcd efgh ijkl mnop")
     # The fixture service uses the outbox, so build one with the default SMTP sender.
     real = LicenseService(licensing._db, licensing._audit, settings)
     real.send_test_email(admin)
@@ -571,11 +571,11 @@ def test_smtp_sender_uses_starttls_login_and_strips_app_password_spaces(
         "ehlo",
         "starttls",
         "ehlo",
-        ("login", "owner@gmail.com", "abcdefghijklmnop"),
+        ("login", ACTIVATION_EMAIL, "abcdefghijklmnop"),
         "send_message",
     ]
-    assert smtp.message["To"] == "owner@gmail.com"
-    assert smtp.message["From"] == "ForgePOS <owner@gmail.com>"
+    assert smtp.message["To"] == ACTIVATION_EMAIL
+    assert smtp.message["From"] == f"ForgePOS <{ACTIVATION_EMAIL}>"
     assert "ForgePOS activation e-mail test" == smtp.message["Subject"]
 
 
@@ -584,8 +584,7 @@ def test_smtp_sender_uses_ssl_on_port_465_and_wraps_errors(
 ) -> None:
     import smtplib
 
-    configure_mail(settings, admin)
-    settings.update(admin, {"smtp_port": "465"})
+    configure_mail(port=465)
     calls: list[object] = []
 
     class FakeSSL(FakeSMTP):
@@ -598,7 +597,7 @@ def test_smtp_sender_uses_ssl_on_port_465_and_wraps_errors(
     real.send_test_email(admin)
     smtp = FakeSSL.instances[-1]
     assert calls[0][0] == "ssl_init"
-    assert ("login", "owner@gmail.com", "abcdefghijklmnop") in smtp.calls
+    assert ("login", ACTIVATION_EMAIL, "abcdefghijklmnop") in smtp.calls
     assert "starttls" not in smtp.calls
 
     class FailingSMTP(FakeSMTP):
@@ -606,7 +605,7 @@ def test_smtp_sender_uses_ssl_on_port_465_and_wraps_errors(
             raise smtplib.SMTPAuthenticationError(535, b"bad credentials")
 
     monkeypatch.setattr("forgepos.modules.licensing.service.smtplib.SMTP", FailingSMTP)
-    settings.update(admin, {"smtp_port": "587"})
+    configure_mail(port=587)
     with pytest.raises(ForgeError, match="Could not send the test e-mail") as failed:
         real.send_test_email(admin)
     assert "App Password" in str(failed.value)

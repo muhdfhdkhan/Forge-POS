@@ -602,7 +602,10 @@ Backup:
   **Upload Backup & Restore…** to restore from a backup file anywhere on the PC.
 
 Security:
-- Password policy, inactivity timeout, activation status.
+- Password policy, inactivity timeout, read-only activation status and the fixed
+  activation recipient (`tomxyz020@gmail.com`). Activation e-mail delivery is built into
+  the app (maintainer-only `config/activation_mail.json`, bundled at build time); no
+  Gmail/SMTP/owner-email setup is exposed in Settings.
 
 ## 18. Backup and restore
 
@@ -636,6 +639,25 @@ Security:
 - Hardware replacement/Windows reinstall requires support reactivation.
 - Avoid relying on a single MAC address or disk serial, which can change or be spoofed.
 - Explain in license terms that machine binding is an access-control measure, not absolute anti-copy protection.
+
+Implemented activation flow:
+- Fresh first run on a computer registers silently: a hidden `.forgepos-install` marker is
+  written beside the program and a signed hardware-bound `.forgepos.lic` record is written
+  to the data folder.
+- When the program folder is copied to another computer, the marker travels but the
+  hardware-bound record does not match, so the activation screen appears.
+- **Send OTP** mails a random 6-digit code directly to the fixed recipient
+  `tomxyz020@gmail.com` using the signed sender configuration bundled into the build
+  (`config/activation_mail.json`; gitignored, never committed, maintainer-only). The
+  recipient cannot be changed from Settings, and Settings shows activation status only.
+- The code is hashed in a signed OTP record bound to the machine fingerprint, valid for
+  10 minutes, single-use, 5 attempts, 60-second resend cooldown. Entering it writes a new
+  hardware-bound record for that computer.
+- A legacy `activation_config.json` in an old program folder is still treated as a
+  copied-install gate but is no longer generated or needed for sending.
+- Release packaging bundles the built-in sender config and strips `.forgepos-install`,
+  `activation_config.json`, `.forgepos.lic` and `.forgepos-otp.json` from the shipped
+  folder.
 
 ## 20. Audit and diagnostics
 
