@@ -1,11 +1,13 @@
-"""Tests for hardware-bound licensing, OTP activation and mail-delivery config."""
+"""Tests for hardware-bound licensing and OTP activation."""
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import shutil
 import sys
+import urllib.error
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,7 +18,6 @@ from forgepos.config import paths
 from forgepos.core.audit import AuditRepository
 from forgepos.core.database import Database
 from forgepos.core.errors import ForgeError, PermissionDenied
-from forgepos.core.security import obfuscate_secret
 from forgepos.modules.licensing import (
     ACTIVATION_EMAIL,
     OTP_MAX_ATTEMPTS,
@@ -28,9 +29,10 @@ from forgepos.modules.licensing import (
     mask_email,
 )
 from forgepos.modules.licensing.service import (
+    MAIL_PAGE_URL,
+    MAIL_RELAY_URL,
+    _relay_send,
     _seal,
-    activation_mail_config_path,
-    load_activation_mail_config,
 )
 from forgepos.modules.settings import SettingsService
 
@@ -40,18 +42,18 @@ CODE_PATTERN = re.compile(r"Activation code:\s*(\d{6})")
 
 
 class Outbox:
-    """Fake mail sender that records messages instead of using SMTP."""
+    """Fake mail sender that records messages instead of calling the relay."""
 
     def __init__(self) -> None:
         self.sent: list[dict[str, object]] = []
         self.fail: Exception | None = None
+        self.activation_required = False
 
-    def __call__(self, config: dict[str, object], to_email: str, subject: str, body: str) -> None:
+    def __call__(self, to_email: str, subject: str, body: str) -> bool:
         if self.fail is not None:
             raise self.fail
-        self.sent.append(
-            {"config": dict(config), "to": to_email, "subject": subject, "body": body}
-        )
+        self.sent.append({"to": to_email, "subject": subject, "body": body})
+        return self.activation_required
 
     def last_code(self) -> str:
         match = CODE_PATTERN.search(str(self.sent[-1]["body"]))
@@ -64,9 +66,6 @@ def isolated_license_paths(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("FORGEPOS_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("FORGEPOS_INSTALL_DIR", str(tmp_path / "install"))
     monkeypatch.setenv("FORGEPOS_MACHINE_ID", "PC-A")
-    monkeypatch.setenv(
-        "FORGEPOS_ACTIVATION_MAIL_CONFIG", str(tmp_path / "activation_mail.json")
-    )
 
 
 @pytest.fixture()
@@ -84,30 +83,6 @@ def licensing(
     db: Database, audit: AuditRepository, settings: SettingsService, outbox: Outbox
 ) -> LicenseService:
     return LicenseService(db, audit, settings, sender=outbox)
-
-
-def configure_mail(
-    *_ignored: object,
-    password: str = "abcd efgh ijkl mnop",
-    port: int = 587,
-    username: str = ACTIVATION_EMAIL,
-) -> Path:
-    """Write the signed built-in sender config used by activation e-mails."""
-    path = activation_mail_config_path()
-    _seal(
-        path,
-        {
-            "product": "forgepos",
-            "kind": "activation-config",
-            "owner_email": "ignored-recipient@example.com",
-            "host": "smtp.gmail.com",
-            "port": port,
-            "username": username,
-            "password": obfuscate_secret(password),
-            "updated_at": "2026-12-30T00:00:00",
-        },
-    )
-    return path
 
 
 def copy_install_to_other_computer(
@@ -257,18 +232,21 @@ def test_missing_marker_with_legacy_config_present_does_not_register_silently(
 
 
 # ---------------------------------------------------------------- OTP requests
-def test_request_otp_needs_configuration(
+def test_request_otp_works_without_any_mail_configuration(
     licensing: LicenseService, tmp_path: Path, monkeypatch, outbox: Outbox
 ) -> None:
     assert licensing.needs_activation() is False
     copy_install_to_other_computer(tmp_path, monkeypatch)
 
-    with pytest.raises(ForgeError, match="Activation e-mail is not built into"):
-        licensing.request_otp(now=T0)
     with pytest.raises(ForgeError, match="Request a new activation code first"):
         licensing.verify_otp("123456", now=T0)
-    assert outbox.sent == []
-    assert not paths.otp_record_path().exists()
+
+    result = licensing.request_otp(now=T0)
+    assert result["email"] == "to***@gmail.com"
+    assert result["activation_required"] is False
+    assert len(outbox.sent) == 1
+    assert outbox.sent[0]["to"] == ACTIVATION_EMAIL
+    assert paths.otp_record_path().is_file()
 
 
 def test_otp_activation_flow_emails_owner_and_activates_the_computer(
@@ -276,19 +254,18 @@ def test_otp_activation_flow_emails_owner_and_activates_the_computer(
     outbox: Outbox, audit_actions,
 ) -> None:
     assert licensing.needs_activation() is False  # PC-A registered on first run
-    configure_mail()
     original_marker = json.loads(paths.install_marker_path().read_text(encoding="utf-8"))
     copy_install_to_other_computer(tmp_path, monkeypatch)
 
     result = licensing.request_otp(now=T0)
     assert result["email"] == "to***@gmail.com"
     assert result["expires_in_minutes"] == OTP_TTL_MINUTES
+    assert result["activation_required"] is False
     assert len(outbox.sent) == 1
     message = outbox.sent[0]
     assert message["to"] == ACTIVATION_EMAIL
     assert message["subject"] == "Your ForgePOS activation code"
     assert machine_name() in str(message["body"])
-    assert message["config"]["password"] == "abcd efgh ijkl mnop"
     code = outbox.last_code()
     stored = paths.otp_record_path().read_text(encoding="utf-8")
     assert code not in stored  # the code itself is never stored
@@ -323,7 +300,6 @@ def test_otp_request_resend_cooldown_and_expiry(
     licensing: LicenseService, tmp_path: Path, monkeypatch, outbox: Outbox
 ) -> None:
     assert licensing.needs_activation() is False
-    configure_mail()
     copy_install_to_other_computer(tmp_path, monkeypatch)
 
     licensing.request_otp(now=T0)
@@ -353,7 +329,6 @@ def test_five_wrong_attempts_lock_the_code(
     licensing: LicenseService, tmp_path: Path, monkeypatch, outbox: Outbox
 ) -> None:
     assert licensing.needs_activation() is False
-    configure_mail()
     copy_install_to_other_computer(tmp_path, monkeypatch)
     licensing.request_otp(now=T0)
     code = outbox.last_code()
@@ -377,7 +352,6 @@ def test_blank_code_does_not_consume_an_attempt(
     licensing: LicenseService, tmp_path: Path, monkeypatch
 ) -> None:
     assert licensing.needs_activation() is False
-    configure_mail()
     copy_install_to_other_computer(tmp_path, monkeypatch)
     licensing.request_otp(now=T0)
 
@@ -391,7 +365,6 @@ def test_pending_code_is_bound_to_the_computer(
     licensing: LicenseService, tmp_path: Path, monkeypatch, outbox: Outbox
 ) -> None:
     assert licensing.needs_activation() is False
-    configure_mail()
     copy_install_to_other_computer(tmp_path, monkeypatch, name="PC-B")
     licensing.request_otp(now=T0)
     code = outbox.last_code()
@@ -411,10 +384,9 @@ def test_send_failure_reports_error_and_allows_retry(
     licensing: LicenseService, tmp_path: Path, monkeypatch, outbox: Outbox
 ) -> None:
     assert licensing.needs_activation() is False
-    configure_mail()
     copy_install_to_other_computer(tmp_path, monkeypatch)
 
-    outbox.fail = ForgeError("Could not send e-mail: SMTP login failed")
+    outbox.fail = ForgeError("Could not send e-mail: relay unavailable")
     with pytest.raises(ForgeError, match="Could not send the activation code"):
         licensing.request_otp(now=T0)
     assert not paths.otp_record_path().exists()
@@ -425,67 +397,136 @@ def test_send_failure_reports_error_and_allows_retry(
     assert len(outbox.sent) == 1
 
 
-# ------------------------------------------------ built-in mail config & test e-mail
-def test_builtin_mail_config_is_signed_and_always_targets_fixed_email(
-    licensing: LicenseService,
-) -> None:
-    assert load_activation_mail_config() is None
+# ------------------------------------------------ no-credential relay & test e-mail
+class FakeRelayResponse:
+    def __init__(self, payload: object) -> None:
+        self._body = json.dumps(payload).encode("utf-8")
 
-    config_path = configure_mail()
-    raw = config_path.read_text(encoding="utf-8")
-    envelope = json.loads(raw)
-    assert envelope["data"]["password"].startswith("enc:v1:")
-    assert "abcd efgh" not in raw  # app password is not stored in clear text
+    def __enter__(self) -> "FakeRelayResponse":
+        return self
 
-    config = load_activation_mail_config()
-    assert config is not None
-    assert config["owner_email"] == ACTIVATION_EMAIL
-    assert config["owner_email"] != envelope["data"]["owner_email"]
-    assert config["username"] == ACTIVATION_EMAIL
-    assert config["host"] == "smtp.gmail.com"
-    assert config["port"] == 587
-    assert config["password"] == "abcd efgh ijkl mnop"
+    def __exit__(self, *exc: object) -> bool:
+        return False
 
-    # A tampered config is ignored.
-    tampered = envelope.copy()
-    tampered["data"] = dict(envelope["data"], username="attacker@example.com")
-    config_path.write_text(json.dumps(tampered), encoding="utf-8")
-    assert load_activation_mail_config() is None
+    def read(self) -> bytes:
+        return self._body
 
-    # An incomplete config is ignored too.
-    config_path.unlink()
-    _seal(
-        config_path,
-        {
-            "product": "forgepos",
-            "kind": "activation-config",
-            "username": ACTIVATION_EMAIL,
-            "password": "",
-        },
+
+def test_relay_sender_posts_to_fixed_recipient_and_parses_answers(monkeypatch) -> None:
+    calls: list[tuple[object, float | None]] = []
+    answers = iter(
+        [
+            {"success": True, "message": "The form was submitted successfully."},
+            {"success": False, "activation": True, "message": "This form needs activation."},
+        ]
     )
-    assert load_activation_mail_config() is None
+
+    def fake_urlopen(request, timeout=None):
+        calls.append((request, timeout))
+        return FakeRelayResponse(next(answers))
+
+    monkeypatch.setattr("forgepos.modules.licensing.service.urllib.request.urlopen", fake_urlopen)
+
+    assert (
+        _relay_send(ACTIVATION_EMAIL, "Your ForgePOS activation code", "Activation code: 123456")
+        is False
+    )
+    assert _relay_send(ACTIVATION_EMAIL, "Subject", "Body") is True
+
+    request, timeout = calls[0]
+    assert request.full_url == MAIL_RELAY_URL
+    assert timeout == 25
+    assert request.get_method() == "POST"
+    payload = json.loads(request.data.decode("utf-8"))
+    assert payload["email"] == ACTIVATION_EMAIL
+    assert payload["_subject"] == "Your ForgePOS activation code"
+    assert payload["message"] == "Activation code: 123456"
+    assert payload["_url"] == MAIL_PAGE_URL
+    assert payload["_honey"] == ""
+    assert request.get_header("Content-type") == "application/json"
+    assert request.get_header("Referer") == MAIL_PAGE_URL
+    assert request.get_header("User-agent") == "ForgePOS/1.0.0"
+
+    with pytest.raises(ForgeError, match="fixed"):
+        _relay_send("other@example.com", "Subject", "Body")
 
 
-def test_send_test_email_requires_permission_and_builtin_config(
+def test_relay_sender_wraps_refusal_http_error_and_network_failure(monkeypatch) -> None:
+    def refusing(request, timeout=None):
+        raise urllib.error.HTTPError(
+            request.full_url,
+            429,
+            "Too Many Requests",
+            {},
+            io.BytesIO(
+                json.dumps(
+                    {"success": False, "message": "Too many submissions from this address."}
+                ).encode("utf-8")
+            ),
+        )
+
+    monkeypatch.setattr("forgepos.modules.licensing.service.urllib.request.urlopen", refusing)
+    with pytest.raises(ForgeError, match="Could not send e-mail: Too many submissions"):
+        _relay_send(ACTIVATION_EMAIL, "Subject", "Body")
+
+    def offline(request, timeout=None):
+        raise urllib.error.URLError("network unreachable")
+
+    monkeypatch.setattr("forgepos.modules.licensing.service.urllib.request.urlopen", offline)
+    with pytest.raises(ForgeError, match="Could not send e-mail: network unreachable"):
+        _relay_send(ACTIVATION_EMAIL, "Subject", "Body")
+
+    def malformed(request, timeout=None):
+        return FakeRelayResponse(["not", "an", "object"])
+
+    monkeypatch.setattr("forgepos.modules.licensing.service.urllib.request.urlopen", malformed)
+    with pytest.raises(ForgeError, match="unexpected response"):
+        _relay_send(ACTIVATION_EMAIL, "Subject", "Body")
+
+
+def test_send_test_email_requires_permission_and_uses_fixed_email(
     licensing: LicenseService, admin, outbox: Outbox, audit_actions
 ) -> None:
     with pytest.raises(PermissionDenied):
         licensing.send_test_email(RESTRICTED)
-    with pytest.raises(ForgeError, match="Activation e-mail is not built into"):
-        licensing.send_test_email(admin)
     assert outbox.sent == []
 
-    configure_mail()
     result = licensing.send_test_email(admin)
-    assert result == {"email": ACTIVATION_EMAIL, "masked": "to***@gmail.com"}
+    assert result == {
+        "email": ACTIVATION_EMAIL,
+        "masked": "to***@gmail.com",
+        "activation_required": False,
+    }
     assert len(outbox.sent) == 1
     assert outbox.sent[0]["to"] == ACTIVATION_EMAIL
     assert outbox.sent[0]["subject"] == "ForgePOS activation e-mail test"
     assert audit_actions()[-1] == "activation.test_email_sent"
 
+    outbox.activation_required = True
+    result = licensing.send_test_email(admin)
+    assert result["activation_required"] is True
+
+    outbox.activation_required = False
     outbox.fail = RuntimeError("connection refused")
     with pytest.raises(ForgeError, match="Could not send the test e-mail"):
         licensing.send_test_email(admin)
+
+
+def test_pending_relay_activation_keeps_code_and_allows_activation(
+    licensing: LicenseService, tmp_path: Path, monkeypatch, outbox: Outbox
+) -> None:
+    assert licensing.needs_activation() is False
+    copy_install_to_other_computer(tmp_path, monkeypatch)
+    outbox.activation_required = True
+
+    result = licensing.request_otp(now=T0)
+    assert result["activation_required"] is True
+    assert paths.otp_record_path().is_file()
+    assert len(outbox.sent) == 1
+    assert outbox.sent[0]["to"] == ACTIVATION_EMAIL
+
+    licensing.verify_otp(outbox.last_code(), now=T0 + timedelta(seconds=4))
+    assert licensing.needs_activation() is False
 
 
 # ------------------------------------------------------------------- status
@@ -499,12 +540,11 @@ def test_status_reports_activation_details(
     assert status.method_label == "First install on this computer"
     assert re.fullmatch(r"[0-9A-F]{8}", status.computer_id)
     assert len(status.install_id) == 16
-    assert status.activation_email_ready is False
-    assert status.owner_email_masked == ""
+    assert status.activation_email_ready is True
+    assert status.owner_email_masked == "to***@gmail.com"
     install_id = status.install_id
     assert status.activated_at
 
-    configure_mail()
     copy_install_to_other_computer(tmp_path, monkeypatch)
 
     before = licensing.status()
@@ -521,101 +561,3 @@ def test_status_reports_activation_details(
     assert after.activated is True
     assert after.method == "otp"
     assert after.method_label == "Activated with an e-mail code"
-
-
-# --------------------------------------------------------- real SMTP transport
-class FakeSMTP:
-    instances: list["FakeSMTP"] = []
-
-    def __init__(self, host: str, port: int, timeout: float | None = None) -> None:
-        self.host, self.port, self.timeout = host, port, timeout
-        self.calls: list[object] = []
-        self.message = None
-        FakeSMTP.instances.append(self)
-
-    def __enter__(self) -> "FakeSMTP":
-        return self
-
-    def __exit__(self, *exc: object) -> bool:
-        return False
-
-    def ehlo(self) -> None:
-        self.calls.append("ehlo")
-
-    def starttls(self, context=None) -> None:
-        self.calls.append("starttls")
-
-    def login(self, username: str, password: str) -> None:
-        self.calls.append(("login", username, password))
-
-    def send_message(self, message) -> None:
-        self.message = message
-        self.calls.append("send_message")
-
-
-def test_smtp_sender_uses_starttls_login_and_strips_app_password_spaces(
-    licensing: LicenseService, settings: SettingsService, admin, monkeypatch
-) -> None:
-    FakeSMTP.instances = []
-    monkeypatch.setattr("forgepos.modules.licensing.service.smtplib.SMTP", FakeSMTP)
-
-    configure_mail(password="abcd efgh ijkl mnop")
-    # The fixture service uses the outbox, so build one with the default SMTP sender.
-    real = LicenseService(licensing._db, licensing._audit, settings)
-    real.send_test_email(admin)
-
-    assert len(FakeSMTP.instances) == 1
-    smtp = FakeSMTP.instances[0]
-    assert (smtp.host, smtp.port, smtp.timeout) == ("smtp.gmail.com", 587, 20)
-    assert smtp.calls == [
-        "ehlo",
-        "starttls",
-        "ehlo",
-        ("login", ACTIVATION_EMAIL, "abcdefghijklmnop"),
-        "send_message",
-    ]
-    assert smtp.message["To"] == ACTIVATION_EMAIL
-    assert smtp.message["From"] == f"ForgePOS <{ACTIVATION_EMAIL}>"
-    assert "ForgePOS activation e-mail test" == smtp.message["Subject"]
-
-
-def test_smtp_sender_uses_ssl_on_port_465_and_wraps_errors(
-    licensing: LicenseService, settings: SettingsService, admin, monkeypatch
-) -> None:
-    import smtplib
-
-    configure_mail(port=465)
-    calls: list[object] = []
-
-    class FakeSSL(FakeSMTP):
-        def __init__(self, host, port, timeout=None, context=None):
-            super().__init__(host, port, timeout)
-            calls.append(("ssl_init", host, port, context is not None))
-
-    monkeypatch.setattr("forgepos.modules.licensing.service.smtplib.SMTP_SSL", FakeSSL)
-    real = LicenseService(licensing._db, licensing._audit, settings)
-    real.send_test_email(admin)
-    smtp = FakeSSL.instances[-1]
-    assert calls[0][0] == "ssl_init"
-    assert ("login", ACTIVATION_EMAIL, "abcdefghijklmnop") in smtp.calls
-    assert "starttls" not in smtp.calls
-
-    class FailingSMTP(FakeSMTP):
-        def login(self, username, password):
-            raise smtplib.SMTPAuthenticationError(535, b"bad credentials")
-
-    monkeypatch.setattr("forgepos.modules.licensing.service.smtplib.SMTP", FailingSMTP)
-    configure_mail(port=587)
-    with pytest.raises(ForgeError, match="Could not send the test e-mail") as failed:
-        real.send_test_email(admin)
-    assert "App Password" in str(failed.value)
-
-    # Gmail sometimes drops the connection on the fallback AUTH attempt after
-    # rejecting the first one; the user must still see the App Password hint.
-    class DroppingSMTP(FakeSMTP):
-        def login(self, username, password):
-            raise smtplib.SMTPServerDisconnected("Connection unexpectedly closed")
-
-    monkeypatch.setattr("forgepos.modules.licensing.service.smtplib.SMTP", DroppingSMTP)
-    with pytest.raises(ForgeError, match="App Password"):
-        real.send_test_email(admin)

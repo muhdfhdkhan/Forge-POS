@@ -239,7 +239,7 @@ class ActivationView(ttk.Frame):
             form,
             text=(
                 "Activation codes are sent automatically to the ForgePOS owner e-mail. "
-                "No Gmail setup is needed; the computer needs internet access."
+                "No Gmail password or SMTP setup is needed; the computer needs internet access."
             ),
             style="WhiteMuted.TLabel",
             wraplength=_WRAP,
@@ -291,9 +291,15 @@ class ActivationView(ttk.Frame):
         self._set_busy(False)
         masked = result.get("email", "the owner's e-mail")
         minutes = result.get("expires_in_minutes", 10)
-        self._status_var.set(
-            f"Code sent to {masked}. Enter the 6-digit code below (valid for {minutes} minutes)."
-        )
+        if result.get("activation_required"):
+            self._status_var.set(
+                f"Check {masked} and click the one-time \"Activate form\" link from GForms. "
+                f"Your code will then arrive in the same inbox (valid for {minutes} minutes)."
+            )
+        else:
+            self._status_var.set(
+                f"Code sent to {masked}. Enter the 6-digit code below (valid for {minutes} minutes)."
+            )
         self._start_cooldown(int(result.get("resend_after_seconds", 60)))
         self._code_var.set("")
         self._code_entry.focus_set()

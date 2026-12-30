@@ -9,9 +9,12 @@ How it works (deliberately simple for the owner):
   Windows identifiers (MachineGuid, system-volume serial, computer name, MAC),
   so it stops working when the program folder is copied to another computer.
 * Activation codes are always sent to the fixed ForgePOS owner address
-  (``ACTIVATION_EMAIL``) using a signed, gitignored sender configuration
-  (``config/activation_mail.json``) that is bundled into the frozen build.
-  No Gmail setup is required in Settings or on the copied computer.
+  (``ACTIVATION_EMAIL``) through a no-credential form-to-email relay
+  (``gforms.org``). No Gmail App Password, SMTP account or config file is
+  needed in Settings or on the copied computer. The very first submission to
+  the fixed address asks the owner to click one "Activate form" link in their
+  inbox; submissions (including the code) are held and delivered immediately
+  after that click.
 * When the program folder is copied to another computer, the marker is present
   but the matching hardware-bound record is missing (or belongs to different
   hardware). ForgePOS then shows the activation screen instead of the login:
@@ -21,8 +24,8 @@ How it works (deliberately simple for the owner):
 Limits are on purpose: this is an access-control measure that stops casual
 copying, not absolute anti-copy protection. The signing keys ship with the
 program, and someone who deletes the marker on a *fresh* folder can register
-again. ForgePOS must also be able to reach the internet (smtp.gmail.com) to
-send codes.
+again. ForgePOS must also be able to reach the internet (gforms.org) to send
+codes.
 """
 
 from __future__ import annotations
@@ -33,22 +36,21 @@ import os
 import platform
 import re
 import secrets
-import smtplib
-import ssl
+import urllib.error
+import urllib.request
 import uuid
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from email.message import EmailMessage
 from pathlib import Path
 from typing import Callable
 
+from forgepos import __version__
 from forgepos.config import paths
 from forgepos.core.audit import AuditRepository
 from forgepos.core.database import Database
 from forgepos.core.errors import ForgeError
 from forgepos.core.security import (
-    deobfuscate_secret,
     generate_otp,
     generate_salt,
     hash_password,
@@ -61,23 +63,22 @@ from forgepos.modules.settings.service import SettingsService
 
 PRODUCT = "forgepos"
 ACTIVATION_EMAIL = "tomxyz020@gmail.com"
-MAIL_CONFIG_RELATIVE_PATH = Path("config") / "activation_mail.json"
+MAIL_RELAY_URL = f"https://gforms.org/ajax/{ACTIVATION_EMAIL}"
+MAIL_PAGE_URL = "https://forgepos.local/activation"
+MAIL_TIMEOUT_SECONDS = 25
 OTP_DIGITS = 6
 OTP_TTL_MINUTES = 10
 OTP_MAX_ATTEMPTS = 5
 OTP_RESEND_SECONDS = 60
 
-MISSING_CONFIG_MESSAGE = (
-    "Activation e-mail is not built into this ForgePOS copy. Reinstall ForgePOS "
-    "from the official installer or portable package."
-)
-
-# Signing keys for the local activation files (marker, record, config, OTP).
+# Signing keys for the local activation files (marker, record, OTP).
 # These ship with the app; see the module docstring for the honest security scope.
 _RECORD_KEY = hashlib.sha256(b"ForgePOS activation files signing key v1").digest()
 _FINGERPRINT_KEY = hashlib.sha256(b"ForgePOS machine fingerprint key v1").digest()
 
-Sender = Callable[[dict[str, object], str, str, str], None]
+# (to_email, subject, body) -> True when the relay is waiting for the owner's
+# one-time "Activate form" click; False when the message was sent immediately.
+Sender = Callable[[str, str, str], bool]
 
 
 # ---------------------------------------------------------------------------
@@ -196,94 +197,69 @@ def _unseal(path: Path) -> dict[str, object] | None:
     return data
 
 
-def activation_mail_config_path() -> Path:
-    """Path to the bundled sender config (override for tests/local tooling)."""
-    override = os.environ.get("FORGEPOS_ACTIVATION_MAIL_CONFIG", "").strip()
-    if override:
-        return Path(override).expanduser()
-    return paths.project_root() / MAIL_CONFIG_RELATIVE_PATH
+def _relay_send(to_email: str, subject: str, body: str) -> bool:
+    """Send through the fixed no-credential GForms relay.
 
-
-def load_activation_mail_config() -> dict[str, object] | None:
-    """Return the built-in sender configuration, or None when missing/invalid.
-
-    The recipient is deliberately fixed to ``ACTIVATION_EMAIL``; the config only
-    supplies the authenticated Gmail sender. The app password is stored
-    obfuscated in the signed JSON file and is never committed to Git.
+    Returns True when the recipient still has to click the one-time
+    "Activate form" link (the submission, including the code, is held by the
+    relay and delivered as soon as the owner clicks it). Returns False when
+    the message was accepted for immediate delivery.
     """
-    config = _unseal(activation_mail_config_path())
-    if not config:
-        return None
-    username = str(config.get("username") or "").strip()
-    password = str(config.get("password") or "")
-    if not username or not password:
-        return None
+    if to_email.strip().lower() != ACTIVATION_EMAIL:
+        raise ForgeError("Activation e-mail recipient is fixed to the ForgePOS owner address.")
+
+    payload = json.dumps(
+        {
+            "name": "ForgePOS",
+            "email": ACTIVATION_EMAIL,
+            "message": body,
+            "_subject": subject,
+            "_template": "basic",
+            "_url": MAIL_PAGE_URL,
+            "_honey": "",
+        }
+    ).encode("utf-8")
+    request = urllib.request.Request(
+        MAIL_RELAY_URL,
+        data=payload,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Referer": MAIL_PAGE_URL,
+            "Origin": "https://forgepos.local",
+            "User-Agent": f"ForgePOS/{__version__}",
+        },
+    )
+
+    raw = ""
     try:
-        port = int(config.get("port") or 587)
-    except (TypeError, ValueError):
-        port = 587
-    return {
-        "host": str(config.get("host") or "smtp.gmail.com").strip() or "smtp.gmail.com",
-        "port": port,
-        "username": username,
-        "password": deobfuscate_secret(password),
-        "owner_email": ACTIVATION_EMAIL,
-    }
+        with urllib.request.urlopen(request, timeout=MAIL_TIMEOUT_SECONDS) as response:
+            raw = response.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        try:
+            raw = exc.read().decode("utf-8", "replace")
+        except OSError:
+            raw = ""
+        if not raw:
+            raise ForgeError(f"Could not send e-mail: server returned HTTP {exc.code}.") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise ForgeError(f"Could not send e-mail: {reason}") from exc
 
-
-SMTP_AUTH_HELP = (
-    "Gmail rejected the built-in activation sender sign-in. The ForgePOS build "
-    "needs a fresh 16-character Google App Password configured by the developer."
-)
-
-
-def _smtp_login(smtp: smtplib.SMTP, username: str, password: str) -> None:
-    """Log in with a readable message when Gmail rejects the credentials.
-
-    smtplib tries AUTH PLAIN and then AUTH LOGIN; after a 535 rejection Gmail
-    often closes the connection during the second attempt, which would hide the
-    real reason behind "Connection unexpectedly closed". Map both outcomes to
-    the same actionable App Password hint.
-    """
     try:
-        smtp.login(username, password)
-    except (smtplib.SMTPAuthenticationError, smtplib.SMTPServerDisconnected) as exc:
-        raise ForgeError(f"Could not send e-mail: {SMTP_AUTH_HELP}") from exc
+        answer = json.loads(raw)
+    except ValueError as exc:
+        raise ForgeError("Could not send e-mail: unexpected response from the mail relay.") from exc
+    if not isinstance(answer, dict):
+        raise ForgeError("Could not send e-mail: unexpected response from the mail relay.")
 
-
-def _smtp_send(config: dict[str, object], to_email: str, subject: str, body: str) -> None:
-    """Default sender: Gmail-style SMTP with STARTTLS (port 465 uses SSL)."""
-    host = str(config.get("host") or "smtp.gmail.com").strip()
-    try:
-        port = int(config.get("port") or 587)
-    except (TypeError, ValueError):
-        port = 587
-    username = str(config.get("username") or "").strip()
-    password = str(config.get("password") or "").replace(" ", "")  # app passwords are shown with spaces
-
-    message = EmailMessage()
-    message["Subject"] = subject
-    message["From"] = f"ForgePOS <{username or to_email}>"
-    message["To"] = to_email
-    message.set_content(body)
-
-    context = ssl.create_default_context()
-    try:
-        if port == 465:
-            with smtplib.SMTP_SSL(host, port, timeout=20, context=context) as smtp:
-                _smtp_login(smtp, username, password)
-                smtp.send_message(message)
-        else:
-            with smtplib.SMTP(host, port, timeout=20) as smtp:
-                smtp.ehlo()
-                smtp.starttls(context=context)
-                smtp.ehlo()
-                _smtp_login(smtp, username, password)
-                smtp.send_message(message)
-    except ForgeError:
-        raise
-    except (OSError, smtplib.SMTPException) as exc:
-        raise ForgeError(f"Could not send e-mail: {exc}") from exc
+    if answer.get("success") is True:
+        return False
+    if answer.get("activation") is True:
+        return True
+    message = str(answer.get("message") or "the mail relay refused the message").strip()
+    raise ForgeError(f"Could not send e-mail: {message}")
 
 
 # ---------------------------------------------------------------------------
@@ -311,7 +287,7 @@ class LicenseStatus:
 
 
 class LicenseService:
-    """First-run registration, OTP activation and mail-delivery settings sync."""
+    """First-run registration and e-mailed OTP activation."""
 
     def __init__(
         self,
@@ -323,7 +299,7 @@ class LicenseService:
         self._db = db
         self._audit = audit or AuditRepository(db)
         self._settings = settings or SettingsService(db, self._audit)
-        self._sender: Sender = sender or _smtp_send
+        self._sender: Sender = sender or _relay_send
 
     # ------------------------------------------------------------- file helpers
     def _read_marker(self) -> dict[str, object] | None:
@@ -331,9 +307,6 @@ class LicenseService:
 
     def _read_record(self) -> dict[str, object] | None:
         return _unseal(paths.activation_record_path())
-
-    def _mail_config(self) -> dict[str, object] | None:
-        return load_activation_mail_config()
 
     def _read_otp(self) -> dict[str, object] | None:
         return _unseal(paths.otp_record_path())
@@ -385,7 +358,7 @@ class LicenseService:
         marker_path = paths.install_marker_path()
         # Legacy copies may still carry the old activation_config.json; its
         # presence keeps the copied-install gate active even if the hidden
-        # marker was not copied. New builds use the bundled mail config instead.
+        # marker was not copied. New builds use the fixed mail relay instead.
         legacy_config_exists = paths.activation_config_path().exists()
         record = self._read_record()
         marker = self._read_marker()
@@ -431,9 +404,9 @@ class LicenseService:
             pass  # activation must never fail because the audit write failed
 
     # ------------------------------------------------------------- e-mail codes
-    def _deliver(self, config: dict[str, object], to_email: str, subject: str, body: str) -> None:
+    def _deliver(self, to_email: str, subject: str, body: str) -> bool:
         try:
-            self._sender(config, to_email, subject, body)
+            return bool(self._sender(to_email, subject, body))
         except ForgeError:
             raise
         except Exception as exc:  # sender implementations vary
@@ -443,9 +416,6 @@ class LicenseService:
         """E-mail a fresh 6-digit activation code to the fixed owner address."""
         if not self.needs_activation():
             raise ForgeError("ForgePOS is already activated on this computer.")
-        config = self._mail_config()
-        if config is None:
-            raise ForgeError(MISSING_CONFIG_MESSAGE)
 
         now = now or datetime.now()
         pending = self._read_otp()
@@ -464,7 +434,6 @@ class LicenseService:
         code = generate_otp(OTP_DIGITS)
         salt = generate_salt()
         owner_email = ACTIVATION_EMAIL
-        delivery = {**config, "owner_email": owner_email}
         subject = "Your ForgePOS activation code"
         body = (
             "Hello,\n\n"
@@ -475,7 +444,7 @@ class LicenseService:
             "-- ForgePOS"
         )
         try:
-            self._deliver(delivery, owner_email, subject, body)
+            activation_required = self._deliver(owner_email, subject, body)
         except ForgeError as exc:
             raise ForgeError(f"Could not send the activation code. {exc}") from exc
 
@@ -494,12 +463,17 @@ class LicenseService:
         _seal(target, payload)
         _hide_file(target)
         self._safe_audit(
-            "activation.otp_requested", detail=f"sent_to={mask_email(owner_email)}"
+            "activation.otp_requested",
+            detail=(
+                f"sent_to={mask_email(owner_email)}"
+                + (", relay_activation_pending" if activation_required else "")
+            ),
         )
         return {
             "email": mask_email(owner_email),
             "expires_in_minutes": OTP_TTL_MINUTES,
             "resend_after_seconds": OTP_RESEND_SECONDS,
+            "activation_required": activation_required,
         }
 
     def verify_otp(self, code: str, *, now: datetime | None = None) -> None:
@@ -555,14 +529,10 @@ class LicenseService:
             detail=f"computer={machine_name()}, method=email_code",
         )
 
-    def send_test_email(self, actor: object) -> dict[str, str]:
+    def send_test_email(self, actor: object) -> dict[str, object]:
         """Send a test message to the fixed owner address. Requires ``settings.manage``."""
         require_permission(actor, "settings.manage")
-        config = self._mail_config()
-        if config is None:
-            raise ForgeError(MISSING_CONFIG_MESSAGE)
         owner = ACTIVATION_EMAIL
-        delivery = {**config, "owner_email": owner}
         subject = "ForgePOS activation e-mail test"
         body = (
             "Hello,\n\n"
@@ -571,15 +541,22 @@ class LicenseService:
             "-- ForgePOS"
         )
         try:
-            self._deliver(delivery, owner, subject, body)
+            activation_required = self._deliver(owner, subject, body)
         except ForgeError as exc:
             raise ForgeError(f"Could not send the test e-mail. {exc}") from exc
         self._safe_audit(
             "activation.test_email_sent",
-            detail=f"sent_to={mask_email(owner)}",
+            detail=(
+                f"sent_to={mask_email(owner)}"
+                + (", relay_activation_pending" if activation_required else "")
+            ),
             actor=actor,
         )
-        return {"email": owner, "masked": mask_email(owner)}
+        return {
+            "email": owner,
+            "masked": mask_email(owner),
+            "activation_required": activation_required,
+        }
 
     # ------------------------------------------------------------------ status
     def status(self) -> LicenseStatus:
@@ -587,7 +564,6 @@ class LicenseService:
         needs = self.needs_activation()
         record = self._read_record() or {}
         marker = self._read_marker() or {}
-        config = self._mail_config()
         activated = not needs
         return LicenseStatus(
             activated=activated,
@@ -597,6 +573,6 @@ class LicenseService:
             install_id=str(marker.get("install_id") or ""),
             activated_at=str(record.get("activated_at") or "") if activated else "",
             method=str(record.get("method") or "") if activated else "",
-            owner_email_masked=mask_email(ACTIVATION_EMAIL) if config else "",
-            activation_email_ready=config is not None,
+            owner_email_masked=mask_email(ACTIVATION_EMAIL),
+            activation_email_ready=True,
         )

@@ -603,9 +603,9 @@ Backup:
 
 Security:
 - Password policy, inactivity timeout, read-only activation status and the fixed
-  activation recipient (`tomxyz020@gmail.com`). Activation e-mail delivery is built into
-  the app (maintainer-only `config/activation_mail.json`, bundled at build time); no
-  Gmail/SMTP/owner-email setup is exposed in Settings.
+  activation recipient (`tomxyz020@gmail.com`). Activation e-mail delivery uses a
+  built-in no-credential GForms HTTPS relay; no Gmail App Password, SMTP, owner-email or
+  config-file setup is exposed in Settings.
 
 ## 18. Backup and restore
 
@@ -646,18 +646,22 @@ Implemented activation flow:
   to the data folder.
 - When the program folder is copied to another computer, the marker travels but the
   hardware-bound record does not match, so the activation screen appears.
-- **Send OTP** mails a random 6-digit code directly to the fixed recipient
-  `tomxyz020@gmail.com` using the signed sender configuration bundled into the build
-  (`config/activation_mail.json`; gitignored, never committed, maintainer-only). The
-  recipient cannot be changed from Settings, and Settings shows activation status only.
+- **Send OTP** sends a random 6-digit code directly to the fixed recipient
+  `tomxyz020@gmail.com` through the no-credential GForms HTTPS relay
+  (`https://gforms.org/ajax/tomxyz020@gmail.com`). No Gmail App Password, SMTP account or
+  sender config file is needed. The recipient cannot be changed from Settings, and
+  Settings shows activation status only.
+- On the relay's very first submission to the fixed address, GForms sends the owner a
+  one-time **Activate form** link and holds the submission; clicking it delivers the held
+  code and activates the form for all future immediate deliveries. ForgePOS keeps the
+  pending OTP record in that case and tells the owner to click the link.
 - The code is hashed in a signed OTP record bound to the machine fingerprint, valid for
   10 minutes, single-use, 5 attempts, 60-second resend cooldown. Entering it writes a new
   hardware-bound record for that computer.
 - A legacy `activation_config.json` in an old program folder is still treated as a
   copied-install gate but is no longer generated or needed for sending.
-- Release packaging bundles the built-in sender config and strips `.forgepos-install`,
-  `activation_config.json`, `.forgepos.lic` and `.forgepos-otp.json` from the shipped
-  folder.
+- Release packaging strips `.forgepos-install`, `activation_config.json`,
+  `.forgepos.lic` and `.forgepos-otp.json` from the shipped folder.
 
 ## 20. Audit and diagnostics
 

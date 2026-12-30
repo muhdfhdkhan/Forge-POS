@@ -79,7 +79,7 @@ def install_marker_path() -> Path:
 
 
 def activation_config_path() -> Path:
-    """Signed owner e-mail / Gmail delivery config carried with the install."""
+    """Legacy signed activation config (kept only as a copied-install gate)."""
     return install_dir() / "activation_config.json"
 
 

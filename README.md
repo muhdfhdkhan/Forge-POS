@@ -100,9 +100,9 @@ copied to another computer (Send OTP → 6-digit code e-mailed to the ForgePOS o
 - **Activation & licensing** — a hidden install marker + hardware-bound signed record
   are created silently on first run. If the program folder is copied to another
   computer, ForgePOS asks for a one-time code sent automatically to
-  `tomxyz020@gmail.com` using the built-in activation sender — no Gmail setup in
-  Settings. No complicated license server — just Send OTP → check the owner's inbox →
-  enter the 6-digit code.
+  `tomxyz020@gmail.com` through a built-in no-credential mail relay (`gforms.org`) —
+  no Gmail App Password or Settings setup. No complicated license server — just Send
+  OTP → check the owner's inbox → enter the 6-digit code.
 - **Safety by design** — no default password, PBKDF2-HMAC-SHA256 hashed passwords,
   5-attempt lockout, role permissions enforced in services (never just hidden in the
   UI), integer-paisa money, transactional checkout and audit logging of critical
@@ -126,7 +126,7 @@ copied to another computer (Send OTP → 6-digit code e-mailed to the ForgePOS o
 | Excel export | OpenPyXL | Report `.xlsx` workbooks |
 | CSV export | `csv` (stdlib) | Report `.csv` files |
 | Backups | SQLite online backup API + `shutil` | Consistent live backups and restore |
-| Activation | Hardware fingerprint + built-in Gmail SMTP (`smtplib`) | OTP sent automatically to `tomxyz020@gmail.com` on copied installs |
+| Activation | Hardware fingerprint + no-credential GForms HTTPS relay | OTP sent automatically to `tomxyz020@gmail.com` on copied installs |
 | Packaging | PyInstaller (onedir) + Inno Setup 6 | `.exe` folder, portable zip, installer |
 | Testing | pytest | 338 service, core and helper tests |
 | Icons / demo tooling | Pillow (not required at runtime) | Brand icon and demo video frames |
@@ -194,9 +194,9 @@ The script reads the version from `src/forgepos/__init__.py`, runs pytest, build
 `release\ForgePOS-Setup-<version>.exe` with `packaging\ForgePOS.iss`.
 
 Bundled into the frozen build: SQL migrations, `assets/` (including the app icon),
-ReportLab, OpenPyXL, Pillow and the signed activation sender config
-`config/activation_mail.json` (gitignored; release builds fail if it is missing).
-The exe icon and Windows version resource come from
+ReportLab, OpenPyXL and Pillow. Activation e-mail uses the fixed no-credential GForms
+relay at runtime, so no mail credential file is bundled or required. The exe icon and
+Windows version resource come from
 `assets\icons\forgepos.ico` and `packaging\version_info.txt` — keep the version in
 `src/forgepos/__init__.py`, `pyproject.toml` and `packaging\version_info.txt` in step.
 
@@ -229,23 +229,22 @@ No sample products or users are created.
 When the ForgePOS program folder is copied to a different computer, the startup gate
 shows **Activate this computer**:
 
-1. No setup is needed on the original or new computer. The signed sender configuration
-   is built into the ForgePOS package (maintainer-only, gitignored
-   `config/activation_mail.json`) and every activation code is always addressed to
-   `tomxyz020@gmail.com`. Settings → Security & Activation shows only the activation
-   status and the fixed masked address (`to***@gmail.com`).
-2. On the new computer, press **Send OTP**. ForgePOS e-mails a random 6-digit code to
+1. No setup is needed on the original or new computer. Activation codes are sent through
+   a built-in no-credential HTTPS relay (`https://gforms.org/ajax/tomxyz020@gmail.com`)
+   and every code is always addressed to `tomxyz020@gmail.com`. There is no Gmail App
+   Password, SMTP account or config file. Settings → Security & Activation shows only
+   the activation status and the fixed masked address (`to***@gmail.com`).
+2. On the new computer, press **Send OTP**. ForgePOS sends a random 6-digit code to
    `tomxyz020@gmail.com` (shown masked on screen). The computer needs internet access.
+   On the very first submission to the relay, GForms sends the owner a one-time
+   **Activate form** e-mail and holds the code submission; click that link once and the
+   held code arrives in the same inbox. After that, codes arrive immediately.
 3. Enter the code and press **Activate ForgePOS**. The code is valid for 10 minutes,
    can be used once, allows up to 5 attempts and has a 60-second resend cooldown.
 4. On success the computer is bound to this install record and the normal sign-in
    screen opens — the same restaurant data, users and settings are right there.
 
-If sending fails with *Gmail rejected the built-in activation sender sign-in*, the build's
-sender credential is invalid or revoked — the developer must generate a fresh
-16-character Google App Password (Google Account → Security → 2-Step Verification → App
-passwords), sign a new `config/activation_mail.json`, and rebuild the release. The built
-installer and portable zip never include `.forgepos-install` or a legacy
+The built installer and portable zip never include `.forgepos-install` or a legacy
 `activation_config.json` from the build machine: each PC creates its own marker on first
 launch. Legacy copies that still carry `activation_config.json` remain supported as a
 copied-install gate, but it is no longer generated or required for sending.
@@ -535,8 +534,9 @@ One scrolling screen with a single **Save Settings** button:
 - **Reset Software** — erases all data, settings and this PC's activation after a
   pre-reset safety backup; requires the administrator password and typing `RESET`.
 - **Security & Activation** — read-only activation status for this computer and the
-  fixed activation recipient (`to***@gmail.com`). Activation e-mail delivery is built
-  into the app; there are no Gmail, owner-email or App Password fields to configure.
+  fixed activation recipient (`to***@gmail.com`). Activation e-mail delivery uses the
+  built-in no-credential relay; there are no Gmail, owner-email, SMTP or App Password
+  fields to configure.
 
 ---
 

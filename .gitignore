@@ -27,8 +27,6 @@ data/
 # ForgePOS activation files written into the install folder when the app runs
 .forgepos-install
 activation_config.json
-# Built-in activation mail sender config (bundled into builds, never committed)
-config/activation_mail.json
 
 # Packaging / builds
 build/

@@ -2,7 +2,6 @@
 
 from forgepos.modules.licensing.service import (
     ACTIVATION_EMAIL,
-    MISSING_CONFIG_MESSAGE,
     OTP_MAX_ATTEMPTS,
     OTP_RESEND_SECONDS,
     OTP_TTL_MINUTES,
@@ -18,7 +17,6 @@ __all__ = [
     "ACTIVATION_EMAIL",
     "LicenseService",
     "LicenseStatus",
-    "MISSING_CONFIG_MESSAGE",
     "OTP_MAX_ATTEMPTS",
     "OTP_RESEND_SECONDS",
     "OTP_TTL_MINUTES",

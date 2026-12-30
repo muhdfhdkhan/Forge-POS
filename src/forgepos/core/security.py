@@ -52,10 +52,9 @@ def validate_password(password: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# Secret obfuscation (for the SMTP app password kept in the database / install
-# folder). This keeps the secret out of plain sight in casual inspection; it is
-# not a substitute for a proper OS key store, so the docs recommend a dedicated
-# Gmail App Password that can be revoked at any time.
+# Local secret obfuscation helper kept for backward compatibility with older
+# install files. It keeps a value out of plain sight in casual inspection; it is
+# not a substitute for a proper OS key store.
 # ---------------------------------------------------------------------------
 _SECRET_PREFIX = "enc:v1:"
 _SECRET_KEY = hashlib.sha256(b"ForgePOS local secret protection v1").digest()

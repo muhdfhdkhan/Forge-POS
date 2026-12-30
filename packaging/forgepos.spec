@@ -30,22 +30,11 @@ for package in ("reportlab", "openpyxl", "PIL"):
     binaries += pkg_binaries
     hiddenimports += pkg_hidden
 
-# Built-in activation mail sender (fixed recipient, gitignored credential file).
-# It must exist locally so release builds can send activation codes without
-# any Gmail setup in Settings; it is never committed to Git.
-MAIL_CONFIG = ROOT / "config" / "activation_mail.json"
-if not MAIL_CONFIG.is_file():
-    raise SystemExit(
-        "Missing config/activation_mail.json - add the signed built-in activation "
-        "mail sender config before building ForgePOS."
-    )
-
 # Migrations (project_root()/database/migrations) and static assets are read
 # at runtime; project_root() resolves to sys._MEIPASS in the frozen build.
 datas += [
     (str(ROOT / "database" / "migrations"), "database/migrations"),
     (str(ROOT / "assets"), "assets"),
-    (str(MAIL_CONFIG), "config"),
 ]
 
 a = Analysis(

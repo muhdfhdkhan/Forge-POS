@@ -612,8 +612,6 @@ class SettingsPage(BasePage):
             headline = "Activation required on this computer — enter the e-mailed 6-digit code"
         email_line = (
             f"Activation code e-mail: {status.owner_email_masked} (sent automatically)"
-            if status.activation_email_ready
-            else "Activation e-mail is not built into this copy — reinstall from the official package."
         )
         lines = [
             headline,
